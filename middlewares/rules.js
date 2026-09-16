@@ -258,6 +258,11 @@ async function buildRefundContext(req, res, next) {
 function evaluateRefundRules(context) {
   const { rules, user, order, refund, meta, rulesVersion, ruleSetId } = context;
   const isPartial = Array.isArray(context?.request?.lineItems) && context.request.lineItems.length > 0;
+  // A "full refund" request has no lineItems and either doesn't specify amount
+  // (percent unknown) or specifies an amount at/above the order total.
+  const isFullRefund =
+    !isPartial &&
+    (refund.requestedPercent == null || refund.requestedPercent >= 100);
   const bypass = rules?.bypassPercentCapForPartials !== false; // default true
   const matched = [];
   const limits = {};
@@ -325,7 +330,7 @@ function evaluateRefundRules(context) {
 
   // 2) Percent cap
   if (
-    !((isPartial && bypass)) &&
+    !(((isPartial || isFullRefund)) && bypass) &&
     outcome !== "DENY" &&
     typeof refund.requestedPercent === "number" &&
     typeof rules.maxRefundPercent === "number"

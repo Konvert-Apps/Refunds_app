@@ -2,9 +2,13 @@ const Redis = require("ioredis");
 
 let redis;
 
-// If REDIS_URL is provided, or we are in development, use Redis
-if (process.env.REDIS_URL || process.env.NODE_ENV === "development") {
-  const url = process.env.REDIS_URL || "redis://localhost:6379";
+// Only attempt a real Redis connection when an explicit REDIS_URL is given.
+// (Previously this also triggered on NODE_ENV === "development", which meant
+// local dev without a Redis server installed would hang retrying
+// redis://localhost:6379 and eventually throw "max retries per request
+// limit", blocking login and any other Redis-backed request.)
+if (process.env.REDIS_URL) {
+  const url = process.env.REDIS_URL;
   console.log(`[Redis] Connecting to ${url}`);
 
   redis = new Redis(url, {
@@ -15,9 +19,9 @@ if (process.env.REDIS_URL || process.env.NODE_ENV === "development") {
     console.error("[Redis] Error:", err.message);
   });
 } else {
-  // Production fallback to In-Memory Store
+  // No REDIS_URL configured — fall back to an in-memory store.
   console.warn(
-    "⚠️ [Redis] REDIS_URL not found on production, falling back to In-Memory Store.",
+    "⚠️ [Redis] REDIS_URL not set, falling back to In-Memory Store.",
   );
 
   const memoryStore = new Map();

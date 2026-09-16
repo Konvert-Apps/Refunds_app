@@ -6,6 +6,8 @@ require("@shopify/shopify-api/adapters/node");
 const { shopifyApi, LATEST_API_VERSION } = require("@shopify/shopify-api");
 const { buildRefundContext, evaluateRefundRules } = require("../middlewares/rules");
 const { appendOrderTags } = require("../utils/appendOrderTags");
+const { appendOrderNote } = require("../utils/syncOrderNote");
+const { findCustomerByPhone } = require("../utils/phoneSearch");
 
 // 🔹 Utility: Parse Shopify link headers for pagination
 const parseLinkHeader = (linkHeader) => {
@@ -115,16 +117,10 @@ exports.mapWithConcurrency = mapWithConcurrency;
 
 // 🔹 Utility: Get orders for a customer by phone
 async function getOrdersByPhone(tenant, phone) {
-  const customerSearchUrl = `https://${tenant.shopDomain}.myshopify.com/admin/api/${tenant.apiVersion}/customers/search.json`;
-  const customerResponse = await axios.get(customerSearchUrl, {
-    params:{query:`phone:${phone}`},
-    headers: { "X-Shopify-Access-Token": tenant.accessToken },
-  });
+  const customer = await findCustomerByPhone(tenant, phone);
+  if (!customer) return null;
 
-  if (!customerResponse.data.customers.length) return null;
-  const customerId = customerResponse.data.customers[0].id;
-
-  const ordersUrl = `https://${tenant.shopDomain}.myshopify.com/admin/api/${tenant.apiVersion}/orders.json?customer_id=${customerId}&status=any&limit=5`;
+  const ordersUrl = `https://${tenant.shopDomain}.myshopify.com/admin/api/${tenant.apiVersion}/orders.json?customer_id=${customer.id}&status=any&limit=5`;
   const ordersResponse = await axios.get(ordersUrl, {
     headers: { "X-Shopify-Access-Token": tenant.accessToken },
   });
@@ -137,7 +133,7 @@ async function getOrdersByPhone(tenant, phone) {
 // 🔹 Controller: Get Orders
 // controllers/refundsController.js (replace getOrders with this version)
 exports.getOrders = async (req, res) => {
-  const { startDate, endDate, limit = 10, page_info, phone, orderName } = req.query;
+  const { startDate, endDate, limit = 10, page_info, phone, email, orderName } = req.query;
 
   try {
     const tenant = req.tenant; // ✅ injected by middleware
@@ -322,20 +318,28 @@ exports.getOrders = async (req, res) => {
       });
     }
 
-    // ---------- Branch B: REST (phone OR date range) ----------
+    // ---------- Branch B: REST (phone OR email OR date range) ----------
     let requestUrl;
-    if (phone) {
-      // Find customer by phone
-      const customerSearchUrl = `https://${tenant.shopDomain}.myshopify.com/admin/api/${tenant.apiVersion}/customers/search.json`;
-      const customerResponse = await axios.get(customerSearchUrl, {
-        params: { query: `phone:${phone}` },
-        headers: { "X-Shopify-Access-Token": tenant.accessToken },
-      });
-
-      if (!customerResponse.data.customers.length) {
-        return res.status(404).json({ error: "No customer found with this phone number." });
+    if (phone || email) {
+      // Find customer by phone (tries several format candidates) or by email
+      let customerId = null;
+      if (phone) {
+        const customer = await findCustomerByPhone(tenant, phone);
+        if (!customer) {
+          return res.status(404).json({ error: "No customer found with this phone number." });
+        }
+        customerId = customer.id;
+      } else {
+        const customerSearchUrl = `https://${tenant.shopDomain}.myshopify.com/admin/api/${tenant.apiVersion}/customers/search.json`;
+        const customerResponse = await axios.get(customerSearchUrl, {
+          params: { query: `email:${String(email).trim()}` },
+          headers: { "X-Shopify-Access-Token": tenant.accessToken },
+        });
+        if (!customerResponse.data.customers.length) {
+          return res.status(404).json({ error: "No customer found with this email address." });
+        }
+        customerId = customerResponse.data.customers[0].id;
       }
-      const customerId = customerResponse.data.customers[0].id;
 
       const queryParams = new URLSearchParams({ limit, status: "any", customer_id: customerId });
       if (page_info) queryParams.append("page_info", page_info);
@@ -353,7 +357,7 @@ exports.getOrders = async (req, res) => {
       requestUrl = `https://${tenant.shopDomain}.myshopify.com/admin/api/${tenant.apiVersion}/orders.json?${queryParams.toString()}`;
     } else {
       return res.status(400).json({
-        error: "Please provide either a phone number, an orderName, or a date range.",
+        error: "Please provide either a phone number, an email, an orderName, or a date range.",
       });
     }
 
@@ -505,18 +509,10 @@ exports.refundOrderByPhone = async (req, res) => {
         },
       };
     } else {
-      // Full refund (cancel + refund)
-      try {
-        await client.post({
-          path: `orders/${targetOrder.id}/cancel`,
-          data: { email: true, reason: "customer" },
-          type: "application/json",
-        });
-      } catch (cancelErr) {
-        console.error("Order cancellation failed:", cancelErr.message);
-        return res.status(500).json({ error: "Order cancellation failed. Refund not processed." });
-      }
-
+      // Full refund — refund the full order amount directly. Cancelling the
+      // order is a separate lifecycle action and is not required to issue a
+      // 100% refund; forcing a cancel here used to fail (and block the
+      // refund entirely) for any order that was already fulfilled/shipped.
       refundPayload = {
         refund: {
           transactions: [
@@ -529,7 +525,7 @@ exports.refundOrderByPhone = async (req, res) => {
           ],
           shipping: { full_refund: true },
           order_id: targetOrder.id,
-          note: note || "Full refund via REST API after cancellation",
+          note: note || "Full refund via REST API",
           notify: true,
         },
       };
@@ -558,6 +554,21 @@ exports.refundOrderByPhone = async (req, res) => {
       });
     } catch (e) {
       console.warn('appendOrderTags failed (non-fatal):', e.message);
+    }
+
+    // Sync the agent's refund note into Shopify's order Notes field (best-effort)
+    if (note) {
+      try {
+        const actor = req.user?.email || req.user?.name || 'agent';
+        await appendOrderNote({
+          shopDomain: req.tenant.shopDomain,
+          accessToken: req.tenant.accessToken,
+          orderId: targetOrder.id,
+          noteText: `[Refund note - ${new Date().toISOString()} by ${actor}]: ${note}`,
+        });
+      } catch (e) {
+        console.warn('appendOrderNote failed (non-fatal):', e.message);
+      }
     }
 
     // --- Update RefundStat (idempotency guarded via Redis) ---
@@ -714,18 +725,7 @@ exports.approvePendingRefund = async (req, res) => {
         },
       };
     } else {
-      // Full refund
-      try {
-        await client.post({
-          path: `orders/${targetOrder.id}/cancel`,
-          data: { email: true, reason: 'customer' },
-          type: 'application/json',
-        });
-      } catch (cancelErr) {
-        console.error('Order cancellation failed:', cancelErr.message);
-        return res.status(500).json({ error: 'Order cancellation failed. Refund not processed.' });
-      }
-
+      // Full refund — see refundOrderByPhone for why we no longer cancel first.
       refundPayload = {
         refund: {
           transactions: [
@@ -767,6 +767,21 @@ exports.approvePendingRefund = async (req, res) => {
       });
     } catch (e) {
       console.warn('appendOrderTags failed (non-fatal):', e.message);
+    }
+
+    // Sync the refund note into Shopify's order Notes field (best-effort)
+    if (note) {
+      try {
+        const actor = req.user?.email || req.user?.name || 'agent';
+        await appendOrderNote({
+          shopDomain: req.tenant.shopDomain,
+          accessToken: req.tenant.accessToken,
+          orderId: targetOrder.id,
+          noteText: `[Refund note - ${new Date().toISOString()} by ${actor}]: ${note}`,
+        });
+      } catch (e) {
+        console.warn('appendOrderNote failed (non-fatal):', e.message);
+      }
     }
 
   // --- Mark pending as approved ---
@@ -853,6 +868,40 @@ exports.denyPendingRefund = async (req, res) => {
   } catch (err) {
     console.error('denyPendingRefund failed:', err.message);
     return res.status(500).json({ error: 'Internal Server Error' });
+  }
+};
+
+// 🔹 Controller: Add a comment to a Shopify order.
+// Note: Shopify's public Admin API does not expose a way for custom apps to
+// write arbitrary entries into an order's timeline/events feed (that surface
+// is read-only). The closest supported, persistent, always-visible place to
+// record a comment is the order's Notes field, so comments are appended
+// there (same mechanism used to sync refund notes) rather than the timeline.
+exports.addOrderComment = async (req, res) => {
+  try {
+    const tenant = req.tenant;
+    const { orderId } = req.params;
+    const comment = (req.body?.comment || "").trim();
+
+    if (!orderId) {
+      return res.status(400).json({ error: "orderId is required." });
+    }
+    if (!comment) {
+      return res.status(400).json({ error: "Comment text is required." });
+    }
+
+    const actor = req.user?.email || req.user?.name || "agent";
+    const order = await appendOrderNote({
+      shopDomain: tenant.shopDomain,
+      accessToken: tenant.accessToken,
+      orderId,
+      noteText: `[Comment - ${new Date().toISOString()} by ${actor}]: ${comment}`,
+    });
+
+    return res.status(200).json({ message: "Comment added to Shopify order notes.", order });
+  } catch (err) {
+    console.error("addOrderComment failed:", err.message);
+    return res.status(500).json({ error: "Failed to add comment to Shopify order." });
   }
 };
 

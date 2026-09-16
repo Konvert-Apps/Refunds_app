@@ -1,5 +1,5 @@
 const express = require('express');
-const { getOrders, refundOrderByPhone,approvePendingRefund, denyPendingRefund, bulkPreviewRefunds } = require('../controllers/refundsController');
+const { getOrders, refundOrderByPhone,approvePendingRefund, denyPendingRefund, bulkPreviewRefunds, addOrderComment } = require('../controllers/refundsController');
 const { buildRefundContext, applyRefundRules} = require("../middlewares/rules");
 const authController = require('../controllers/authController');
 const tenantMiddleware = require('../middlewares/tenantMiddleware');
@@ -17,6 +17,8 @@ function requireSuperAdmin(req, res, next) {
 
 
 router.route('/orders').get(secure, getOrders);
+
+router.post('/orders/:orderId/comment', secure, addOrderComment);
 
 router.route('/refund')
   .post(

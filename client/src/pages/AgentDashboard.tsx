@@ -13,7 +13,7 @@ interface RuleDecision { outcome: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL'; reason?
 interface PreviewResult { orderId: number | null; decision: RuleDecision | null; requiresApproval: boolean | null; ctxHints?: { orderId?: number | null; rulesVersion?: number; ruleSetId?: string | null; attemptsToday?: number | null; daysSinceDelivery?: number | null; totalCredits?: number | null; totalSpentCredits?: number | null } | null; error?: string | null }
 
 export default function AgentDashboard() {
-	const [searchMode, setSearchMode] = useState<'phone'|'orderName'>('phone');
+	const [searchMode, setSearchMode] = useState<'phone'|'orderName'|'email'>('phone');
 	const [query, setQuery] = useState('');
 	const [orders, setOrders] = useState<OrderSummary[] | null>(null);
 	const [preview, setPreview] = useState<Record<string, PreviewResult>>({});
@@ -36,6 +36,9 @@ export default function AgentDashboard() {
 	}>({ open: false, type: null, orderId: null, amountLabel: '', customerName: '', note: '' });
 	// Confirm action loading state
 	const [confirmLoading, setConfirmLoading] = useState(false);
+	// Add-comment dialog state
+	const [commentDlg, setCommentDlg] = useState<{ open: boolean; orderId: number | null; text: string }>({ open: false, orderId: null, text: '' });
+	const [commentLoading, setCommentLoading] = useState(false);
 
 	const merged = useMemo(() => {
 		if (!orders) return [] as Array<{ order: OrderSummary; preview?: PreviewResult }>;
@@ -53,7 +56,7 @@ export default function AgentDashboard() {
 		setPreview({});
 		setSelections({});
 		try {
-			const params = searchMode === 'phone' ? { phone: query } : { orderName: query };
+			const params = searchMode === 'phone' ? { phone: query } : searchMode === 'email' ? { email: query } : { orderName: query };
 			const res = await api.get<GetOrdersResponse>('/orders', { params });
 			const found = res.data.orders || [];
 			setOrders(found);
@@ -239,6 +242,28 @@ export default function AgentDashboard() {
 		}
 	}
 
+	function openCommentDialog(orderId: number) {
+		setCommentDlg({ open: true, orderId, text: '' });
+	}
+
+	function closeCommentDialog() {
+		setCommentDlg({ open: false, orderId: null, text: '' });
+	}
+
+	async function onSubmitComment() {
+		if (!commentDlg.orderId || !commentDlg.text.trim()) return;
+		try {
+			setCommentLoading(true);
+			await api.post(`/orders/${commentDlg.orderId}/comment`, { comment: commentDlg.text.trim() });
+			alert('Comment added to Shopify order notes.');
+			closeCommentDialog();
+		} catch (err: any) {
+			alert(err?.response?.data?.error || 'Failed to add comment');
+		} finally {
+			setCommentLoading(false);
+		}
+	}
+
     // Function removed as it was unused
 
   const resourceName = { singular: 'order', plural: 'orders' };
@@ -319,10 +344,11 @@ export default function AgentDashboard() {
                       <CustomSelect
                         options={[
                           {label: 'Contact Number', value: 'phone'},
-                          {label: 'Order ID', value: 'orderName'}
+                          {label: 'Order ID', value: 'orderName'},
+                          {label: 'Email', value: 'email'}
                         ]}
                         value={searchMode}
-                        onChange={(v) => setSearchMode(v as 'phone'|'orderName')}
+                        onChange={(v) => setSearchMode(v as 'phone'|'orderName'|'email')}
                         fullWidth={true}
                       />
                     </div>
@@ -330,7 +356,7 @@ export default function AgentDashboard() {
                       <TextField
                         label="Search for Customer Details"
                         labelHidden
-                        placeholder="Search Orders... (Phone, Order ID)"
+                        placeholder="Search Orders... (Phone, Order ID, Email)"
                         autoComplete="off"
                         value={query}
                         onChange={setQuery}
@@ -426,6 +452,7 @@ export default function AgentDashboard() {
                               <InlineStack gap="200" align="end">
                                 <Button size="slim" onClick={() => openConfirmFull(order)} disabled={!refundEnabled(p)}>Process Refund</Button>
                                 <Button size="slim" variant="secondary" onClick={() => openPartialDialog(order)}>Partial Refund</Button>
+                                <Button size="slim" variant="tertiary" onClick={() => openCommentDialog(order.id)}>Add Comment</Button>
                               </InlineStack>
                             </IndexTable.Cell>
                           </IndexTable.Row>
@@ -540,6 +567,31 @@ export default function AgentDashboard() {
 
            </Box>
          </Modal.Section>
+      </Modal>
+
+      <Modal
+        open={commentDlg.open}
+        onClose={closeCommentDialog}
+        title="Add comment to Shopify order"
+        primaryAction={{
+          content: 'Add Comment',
+          onAction: onSubmitComment,
+          loading: commentLoading,
+          disabled: !commentDlg.text.trim(),
+        }}
+        secondaryActions={[{ content: 'Cancel', onAction: closeCommentDialog }]}
+      >
+        <Modal.Section>
+          <TextField
+            label="Comment"
+            labelHidden
+            placeholder="Add a remark that will be recorded on this order in Shopify..."
+            multiline={3}
+            autoComplete="off"
+            value={commentDlg.text}
+            onChange={(v) => setCommentDlg(prev => ({ ...prev, text: v }))}
+          />
+        </Modal.Section>
       </Modal>
     </Page>
 
