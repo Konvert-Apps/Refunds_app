@@ -34,7 +34,7 @@
       "OrderSummary": { "type": "object", "properties": { "id": { "type": "integer" }, "name": { "type": "string" }, "created_at": { "type": "string", "format": "date-time" }, "current_subtotal_price": { "type": "string" }, "financial_status": { "type": "string" }, "fulfillment_status": { "type": "string" }, "line_items": { "type": "array", "items": { "$ref": "#/components/schemas/OrderLineItem" } }, "customer": { "type": "object", "nullable": true, "properties": { "id": { "type": "integer" }, "first_name": { "type": "string" }, "last_name": { "type": "string" }, "email": { "type": "string", "format": "email" }, "phone": { "type": "string" } } } } },
       "GetOrdersResponse": { "type": "object", "properties": { "orders": { "type": "array", "items": { "$ref": "#/components/schemas/OrderSummary" } }, "nextPageInfo": { "type": "string", "nullable": true } } },
       "PartialRefundLineItem": { "type": "object", "required": ["lineItemId", "quantity"], "properties": { "lineItemId": { "type": "integer" }, "quantity": { "type": "integer" }, "amount": { "type": "number", "description": "Amount to refund for this line" }, "restock_type": { "type": "string", "enum": ["return", "no_restock", "cancel"] }, "locationId": { "type": "integer", "nullable": true } } },
-  "RefundRequest": { "type": "object", "properties": { "phone": { "type": "string", "description": "Provide either orderId or phone. If orderId is omitted, phone is required to resolve the latest order." }, "orderId": { "type": "integer", "description": "Target order id; if provided, phone is optional" }, "amount": { "type": "number", "description": "Optional amount (stored when approval is required)" }, "lineItems": { "type": "array", "items": { "$ref": "#/components/schemas/PartialRefundLineItem" }, "description": "If present, performs partial refund; otherwise attempts full refund with cancellation" } } },
+  "RefundRequest": { "type": "object", "properties": { "phone": { "type": "string", "description": "Provide either orderId or phone. If orderId is omitted, phone is required to resolve the latest order." }, "orderId": { "type": "integer", "description": "Target order id; if provided, phone is optional" }, "amount": { "type": "number", "description": "Optional amount (stored when approval is required)" }, "lineItems": { "type": "array", "items": { "$ref": "#/components/schemas/PartialRefundLineItem" }, "description": "If present, performs partial refund; otherwise attempts full refund with cancellation" }, "note": { "type": "string", "maxLength": 500, "nullable": true, "description": "Optional agent-supplied reason for the refund. Trimmed and truncated to 500 chars. Written to the Shopify refund's note field and recorded on the RefundStat attempt trail. If omitted, a default note is used ('Partial refund via REST API' / 'Full refund via REST API after cancellation'). When approval is required, the note is stored on the pending request and replayed when a supervisor approves." } } },
       "RefundResponse": { "type": "object", "properties": { "refund": { "type": "object" } } },
       "PendingApprovalResponse": { "type": "object", "properties": { "message": { "type": "string", "example": "Approval required. Request recorded." }, "pendingId": { "type": "string" }, "ruleDecision": { "$ref": "#/components/schemas/RuleDecision" } } },
       "ApproveOrDenyResponse": { "type": "object", "properties": { "message": { "type": "string" }, "refund": { "type": "object" }, "pendingId": { "type": "string" } } }
@@ -66,9 +66,25 @@
           "ruleSetId": { "type": "string", "nullable": true },
           "attemptsToday": { "type": "integer", "nullable": true },
           "daysSinceDelivery": { "type": "integer", "nullable": true },
-          "totalCredits": { "type": "number", "nullable": true, "description": "Customer's total cashback credits from Flits (credits)" },
-          "totalSpentCredits": { "type": "number", "nullable": true, "description": "Normalized spent cashback credits = abs(raw)/100 for display" },
+          "cashbackStatus": { "type": "string", "enum": ["available", "unavailable", "not_configured"] },
+          "availableBalance": { "type": "number", "nullable": true, "description": "Current available cashback balance from Flits, normalized as abs(customer.credits)/100" },
+          "totalDeducted": { "type": "number", "nullable": true, "description": "Cumulative cashback debits from Flits, normalized as abs(raw)/100" },
+          "totalCredited": { "type": "number", "nullable": true, "description": "Derived reconciliation value: availableBalance + totalDeducted" },
+          "totalCredits": { "type": "number", "nullable": true, "deprecated": true, "description": "Backward-compatible alias of availableBalance" },
+          "totalSpentCredits": { "type": "number", "nullable": true, "deprecated": true, "description": "Backward-compatible alias of totalDeducted" },
           "totalSpentCreditsRaw": { "type": "number", "nullable": true, "description": "Raw spent cashback credits from Flits (e.g., paise) used for policy checks" }
+        }
+      },
+      "CashbackSummary": {
+        "type": "object",
+        "description": "Customer-level cashback summary. Returned once per unique customer, not once per order.",
+        "properties": {
+          "customerId": { "type": "string", "nullable": true },
+          "status": { "type": "string", "enum": ["available", "unavailable", "not_configured"] },
+          "availableBalance": { "type": "number", "nullable": true },
+          "totalDeducted": { "type": "number", "nullable": true },
+          "totalCredited": { "type": "number", "nullable": true, "description": "Derived as availableBalance + totalDeducted" },
+          "fetchedAt": { "type": "string", "format": "date-time", "nullable": true }
         }
       },
       "BulkPreviewResult": {
@@ -84,6 +100,9 @@
       "BulkPreviewResponse": {
         "type": "object",
         "properties": {
+          "cashbackSummary": { "allOf": [{ "$ref": "#/components/schemas/CashbackSummary" }], "nullable": true, "description": "Populated when all preview items resolve to one customer" },
+          "cashbackSummaries": { "type": "array", "items": { "$ref": "#/components/schemas/CashbackSummary" }, "description": "One entry per unique customer" },
+          "cashbackStatus": { "type": "string", "enum": ["available", "unavailable", "not_configured", "multiple_customers"] },
           "results": { "type": "array", "items": { "$ref": "#/components/schemas/BulkPreviewResult" } }
         }
       }
@@ -173,7 +192,7 @@
         "security": [{ "bearerAuth": [] }],
         "tags": ["Orders"],
         "summary": "Bulk preview refund eligibility (dry run)",
-        "description": "Dry-runs the refund rules engine for multiple items. No refunds are executed. Uses the same context builder (Shopify lookups) to provide realistic decisions.",
+        "description": "Dry-runs the refund rules engine for multiple items. No refunds are executed. Flits cashback is fetched once per unique customer, reused across order evaluations, and returned as a customer-level summary.",
         "requestBody": {
           "required": true,
           "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BulkPreviewRequest" } } }

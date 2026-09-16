@@ -1,28 +1,67 @@
 import { useMemo, useState } from 'react';
-import { Page, Layout, Card, Text, TextField, InlineStack, Badge, Button, IndexTable, Modal, Box, Checkbox, BlockStack } from '@shopify/polaris';
+import { Page, Layout, Card, Text, TextField, InlineStack, Badge, Button, IndexTable, Modal, Box, Checkbox, BlockStack, Tooltip, UnstyledButton } from '@shopify/polaris';
+import { toast } from 'sonner';
 import { CustomSelect } from '../components/CustomSelect';
+import { OrderTimelineModal } from '../components/OrderTimelineModal';
 import { FilterIcon } from '@shopify/polaris-icons';
 import api from '../apiClient';
+import {
+	useAgentSearch,
+	type CashbackStatus,
+	type CashbackSummary,
+	type OrderLineItem,
+	type OrderSummary,
+	type PreviewResult,
+} from '../agent/AgentSearchContext';
 
+// Keep in sync with MAX_NOTE_LENGTH in controllers/refundsController.js — the
+// backend trims and truncates to this, so cap input here rather than silently
+// dropping characters server-side.
+const NOTE_MAX_LENGTH = 500;
 
-interface OrderLineItem { id: number; name: string; quantity: number; price: string; }
-interface OrderSummary { id: number; name: string; created_at: string; current_subtotal_price: string; financial_status: string; fulfillment_status: string; line_items: OrderLineItem[]; customer: { id: number; first_name: string; last_name: string; email: string; phone: string } | null }
+const emptyConfirm = {
+	open: false,
+	type: null,
+	orderId: null,
+	amountLabel: '',
+	customerName: '',
+	note: '',
+} as const;
+
 interface GetOrdersResponse { orders: OrderSummary[]; nextPageInfo?: string | null }
 
-interface RuleDecision { outcome: 'ALLOW' | 'DENY' | 'REQUIRE_APPROVAL'; reason?: string; matched?: string[]; rulesVersion?: number; ruleSetId?: string | null }
-interface PreviewResult { orderId: number | null; decision: RuleDecision | null; requiresApproval: boolean | null; ctxHints?: { orderId?: number | null; rulesVersion?: number; ruleSetId?: string | null; attemptsToday?: number | null; daysSinceDelivery?: number | null; totalCredits?: number | null; totalSpentCredits?: number | null } | null; error?: string | null }
+interface BulkPreviewResponse {
+	results: PreviewResult[];
+	cashbackSummary?: CashbackSummary | null;
+	cashbackSummaries?: CashbackSummary[];
+	cashbackStatus?: CashbackStatus;
+}
 
 export default function AgentDashboard() {
-	const [searchMode, setSearchMode] = useState<'phone'|'orderName'|'email'>('phone');
-	const [query, setQuery] = useState('');
-	const [orders, setOrders] = useState<OrderSummary[] | null>(null);
-	const [preview, setPreview] = useState<Record<string, PreviewResult>>({});
+	const {
+		searchMode,
+		setSearchMode,
+		query,
+		setQuery,
+		orders,
+		setOrders,
+		preview,
+		setPreview,
+		tab,
+		setTab,
+		cashbackSummary,
+		setCashbackSummary,
+		cashbackStatus,
+		setCashbackStatus,
+		setLastFetchedAt,
+		clearSearch,
+	} = useAgentSearch();
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	// Tabs: 0 = Orders, 1 = Cashback
-	const [tab, setTab] = useState(0);
 	// Partial refund dialog state
 	const [partialDlg, setPartialDlg] = useState<{ open: boolean; order: OrderSummary | null }>({ open: false, order: null });
+	// Shopify order timeline dialog state
+	const [timelineDlg, setTimelineDlg] = useState<{ open: boolean; order: OrderSummary | null }>({ open: false, order: null });
 	// Selection state per orderId -> per lineItemId -> { selected, quantity, amount }
 	const [selections, setSelections] = useState<Record<number, Record<number, { selected: boolean; quantity: number; amount: string }>>>({});
 	// Confirmation dialog state
@@ -33,7 +72,7 @@ export default function AgentDashboard() {
 		amountLabel: string;
 		customerName: string;
 		note?: string;
-	}>({ open: false, type: null, orderId: null, amountLabel: '', customerName: '', note: '' });
+	}>({ ...emptyConfirm });
 	// Confirm action loading state
 	const [confirmLoading, setConfirmLoading] = useState(false);
 	// Add-comment dialog state
@@ -55,6 +94,8 @@ export default function AgentDashboard() {
 		setOrders(null);
 		setPreview({});
 		setSelections({});
+		setCashbackSummary(null);
+		setCashbackStatus('idle');
 		try {
 			const params = searchMode === 'phone' ? { phone: query } : searchMode === 'email' ? { email: query } : { orderName: query };
 			const res = await api.get<GetOrdersResponse>('/orders', { params });
@@ -63,13 +104,31 @@ export default function AgentDashboard() {
 			if (found.length) {
 				const items = found.map(o => ({ orderId: o.id }));
 				const body = searchMode === 'phone' ? { phone: query, items } : { items };
-				const p = await api.post<{ results: PreviewResult[] }>('/refund/preview/bulk', body);
+				const p = await api.post<BulkPreviewResponse>('/refund/preview/bulk', body);
 					const byId: Record<string, PreviewResult> = {};
+				let summary: CashbackSummary | null = p.data.cashbackSummary ?? null;
 				for (const r of p.data.results) {
 					if (r && r.orderId != null) byId[String(r.orderId)] = r;
+					// Compatibility fallback for an older backend response.
+					const availableBalance = r?.ctxHints?.availableBalance ?? r?.ctxHints?.totalCredits;
+					const totalDeducted = r?.ctxHints?.totalDeducted ?? r?.ctxHints?.totalSpentCredits;
+					const totalCredited = r?.ctxHints?.totalCredited
+						?? (availableBalance != null && totalDeducted != null
+							? availableBalance + totalDeducted
+							: null);
+					if (!summary && (availableBalance != null || totalDeducted != null)) {
+						summary = {
+							totalCredited,
+							totalDeducted: totalDeducted ?? null,
+							availableBalance: availableBalance ?? null,
+						};
+					}
 				}
 				setPreview(byId);
+				setCashbackSummary(summary?.status === 'available' || summary?.status == null ? summary : null);
+				setCashbackStatus(p.data.cashbackStatus ?? summary?.status ?? (summary ? 'available' : 'unavailable'));
 			}
+			setLastFetchedAt(Date.now());
 		} catch (err: any) {
 			setError(err?.response?.data?.error || 'Failed to fetch orders');
 		} finally {
@@ -89,14 +148,14 @@ export default function AgentDashboard() {
 			const payload = { ...payloadBase, note: confirm.note || undefined };
 			const res = await api.post('/refund', payload);
 			if (res.status === 200) {
-				alert('Refund executed successfully');
+				toast.success('Refund executed successfully');
 			} else if (res.status === 202) {
 				const pendingId = (res as any).data?.pendingId;
-				alert(`Approval required. PendingId: ${pendingId}`);
+				toast.info('Approval required', { description: `Pending ID: ${pendingId}` });
 			}
 		} catch (err: any) {
 			const msg = err?.response?.data?.error || 'Refund failed';
-			alert(msg);
+			toast.error(msg);
 		}
 	}
 
@@ -106,6 +165,14 @@ export default function AgentDashboard() {
 
 	function closePartialDialog() {
 		setPartialDlg({ open: false, order: null });
+	}
+
+	function openTimelineDialog(order: OrderSummary) {
+		setTimelineDlg({ open: true, order });
+	}
+
+	function closeTimelineDialog() {
+		setTimelineDlg({ open: false, order: null });
 	}
 
 	function unitPrice(li: OrderLineItem) {
@@ -177,7 +244,7 @@ export default function AgentDashboard() {
 
 	function openConfirmFull(order: OrderSummary) {
 		const amountLabel = order.current_subtotal_price ? `₹${Number(parseFloat(order.current_subtotal_price)).toFixed(2)}` : 'N/A';
-		setConfirm(prev => ({ ...prev, open: true, type: 'full', orderId: order.id, amountLabel, customerName: customerNameFor(order), note: prev.note ?? '' }));
+		setConfirm({ ...emptyConfirm, open: true, type: 'full', orderId: order.id, amountLabel, customerName: customerNameFor(order) });
 	}
 
 	function computePartialTotal(orderId: number) {
@@ -194,11 +261,11 @@ export default function AgentDashboard() {
 	function openConfirmPartial(order: OrderSummary) {
 		const total = computePartialTotal(order.id);
 		if (!Number.isFinite(total) || total <= 0) {
-			alert('Select at least one line item with a valid amount');
+			toast.error('Select at least one line item with a valid amount');
 			return;
 		}
 		const amountLabel = `₹${total.toFixed(2)}`;
-		setConfirm(prev => ({ ...prev, open: true, type: 'partial', orderId: order.id, amountLabel, customerName: customerNameFor(order), note: prev.note ?? '' }));
+		setConfirm({ ...emptyConfirm, open: true, type: 'partial', orderId: order.id, amountLabel, customerName: customerNameFor(order) });
 	}
 
 	async function onConfirmProceed() {
@@ -212,12 +279,12 @@ export default function AgentDashboard() {
 				}
 			} finally {
 				setConfirmLoading(false);
-				setConfirm({ open: false, type: null, orderId: null, amountLabel: '', customerName: '' });
+				setConfirm({ ...emptyConfirm });
 			}
 	}
 
 	function onConfirmCancel() {
-		setConfirm({ open: false, type: null, orderId: null, amountLabel: '', customerName: '' });
+		setConfirm({ ...emptyConfirm });
 	}
 
 	// Removed preview selection flow per UX update
@@ -226,19 +293,19 @@ export default function AgentDashboard() {
 		try {
 			const payload = { ...buildPartialPayload(orderId), note: confirm.note || undefined } as any;
 			if (!payload.lineItems.length) {
-				alert('Select at least one line item');
+				toast.error('Select at least one line item');
 				return;
 			}
 			const res = await api.post('/refund', payload);
 			if (res.status === 200) {
-				alert('Partial refund executed successfully');
+				toast.success('Partial refund executed successfully');
 			} else if (res.status === 202) {
 				const pendingId = (res as any).data?.pendingId;
-				alert(`Approval required. PendingId: ${pendingId}`);
+				toast.info('Approval required', { description: `Pending ID: ${pendingId}` });
 			}
 		} catch (err: any) {
 			const msg = err?.response?.data?.error || 'Partial refund failed';
-			alert(msg);
+			toast.error(msg);
 		}
 	}
 
@@ -255,10 +322,10 @@ export default function AgentDashboard() {
 		try {
 			setCommentLoading(true);
 			await api.post(`/orders/${commentDlg.orderId}/comment`, { comment: commentDlg.text.trim() });
-			alert('Comment added to Shopify order notes.');
+			toast.success('Comment added to Shopify order notes.');
 			closeCommentDialog();
 		} catch (err: any) {
-			alert(err?.response?.data?.error || 'Failed to add comment');
+			toast.error(err?.response?.data?.error || 'Failed to add comment');
 		} finally {
 			setCommentLoading(false);
 		}
@@ -266,31 +333,11 @@ export default function AgentDashboard() {
 
     // Function removed as it was unused
 
+
   const resourceName = { singular: 'order', plural: 'orders' };
 
-  const rowMarkupCashback = merged.map(({ order, preview: p }, index) => {
-    const customer = order.customer ? `${order.customer.first_name} ${order.customer.last_name}` : 'Unknown';
-    const phone = order.customer?.phone || 'N/A';
-    const createdStr = new Date(order.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' });
-    const totalCashback = p?.ctxHints?.totalCredits != null ? `₹${parseFloat(String(p.ctxHints.totalCredits)).toLocaleString()}` : '₹0.00';
-    const totalSpent = p?.ctxHints?.totalSpentCredits != null ? `₹${parseFloat(String(p.ctxHints.totalSpentCredits)).toLocaleString()}` : '₹0.00';
-    const balance = (p?.ctxHints?.totalCredits != null && p?.ctxHints?.totalSpentCredits != null) 
-                      ? `₹${parseFloat(String(p.ctxHints.totalCredits - p.ctxHints.totalSpentCredits)).toLocaleString()}` 
-                      : '₹0.00';
-
-    return (
-      <IndexTable.Row id={`cashback-${order.id}`} key={order.id} position={index}>
-        <IndexTable.Cell><Checkbox label="" checked={false} onChange={() => {}} /></IndexTable.Cell>
-        <IndexTable.Cell><Text as="span" fontWeight="semibold">{order.name}</Text></IndexTable.Cell>
-        <IndexTable.Cell>{createdStr}</IndexTable.Cell>
-        <IndexTable.Cell>{customer}</IndexTable.Cell>
-        <IndexTable.Cell>{phone}</IndexTable.Cell>
-        <IndexTable.Cell>{totalCashback}</IndexTable.Cell>
-        <IndexTable.Cell>{totalSpent}</IndexTable.Cell>
-        <IndexTable.Cell>{balance}</IndexTable.Cell>
-      </IndexTable.Row>
-    );
-  });
+  const formatCashback = (value: number | null) =>
+    value == null ? '—' : `₹${value.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 
 
   return (
@@ -361,7 +408,7 @@ export default function AgentDashboard() {
                         value={query}
                         onChange={setQuery}
                         clearButton
-                        onClearButtonClick={() => setQuery('')}
+                        onClearButtonClick={clearSearch}
                       />
                     </div>
                   </InlineStack>
@@ -386,6 +433,18 @@ export default function AgentDashboard() {
                       .custom-table-header .Polaris-IndexTable__HeaderCell {
                         background-color: transparent !important;
                         border-bottom: 1px solid var(--p-color-border-subdued);
+                      }
+                      .custom-table-header .order-id-button {
+                        cursor: pointer;
+                        text-align: left;
+                      }
+                      .custom-table-header .order-id-button:hover {
+                        text-decoration: underline;
+                      }
+                      .custom-table-header .reason-cell {
+                        max-width: 240px;
+                        min-width: 0;
+                        overflow: hidden;
                       }
                     `}</style>
                     <IndexTable
@@ -430,7 +489,15 @@ export default function AgentDashboard() {
                         return (
                           <IndexTable.Row id={order.id.toString()} key={order.id} position={index}>
                             <IndexTable.Cell><Checkbox label="" checked={false} onChange={() => {}} /></IndexTable.Cell>
-                            <IndexTable.Cell><Text as="span" fontWeight="bold">#{order.name}</Text></IndexTable.Cell>
+                            <IndexTable.Cell>
+                              {/* The order ID doubles as the details affordance — the actions
+                                  cell is already crowded, and this mirrors Shopify admin. */}
+                              <Tooltip content="View order details" preferredPosition="above">
+                                <UnstyledButton className="order-id-button" onClick={() => openTimelineDialog(order)}>
+                                  <Text as="span" fontWeight="bold">#{order.name}</Text>
+                                </UnstyledButton>
+                              </Tooltip>
+                            </IndexTable.Cell>
                             <IndexTable.Cell>
                               <BlockStack gap="050">
                                 <Text as="span" variant="bodySm">{dateStr}</Text>
@@ -444,9 +511,13 @@ export default function AgentDashboard() {
                               <InlineStack gap="100">{badges}</InlineStack>
                             </IndexTable.Cell>
                             <IndexTable.Cell>
-                              <Box maxWidth="200px">
-                                <Text as="span" tone="subdued" variant="bodySm">{reason}</Text>
-                              </Box>
+                              {/* Reasons can be long enough to spill over the action buttons, so
+                                  clip to one line here and keep the full text in a tooltip. */}
+                              <Tooltip content={reason} preferredPosition="above" width="wide">
+                                <div className="reason-cell">
+                                  <Text as="span" tone="subdued" variant="bodySm" truncate>{reason}</Text>
+                                </div>
+                              </Tooltip>
                             </IndexTable.Cell>
                             <IndexTable.Cell>
                               <InlineStack gap="200" align="end">
@@ -462,26 +533,41 @@ export default function AgentDashboard() {
                   </div>
                 )}
 
-                {tab === 1 && orders && orders.length > 0 && (
-                   <div className="custom-table-header">
-                    <IndexTable
-                      resourceName={{ singular: 'cashback', plural: 'cashbacks' }}
-                      itemCount={orders.length}
-                      headings={[
-                        { title: '' },
-                        { title: 'Order ID' },
-                        { title: 'Created On' },
-                        { title: 'Customer' },
-                        { title: 'Contact No.' },
-                        { title: 'Total Cashback' },
-                        { title: 'Total Spent' },
-                        { title: 'Balance Amount' }
-                      ]}
-                      selectable={false}
-                    >
-                      {rowMarkupCashback}
-                    </IndexTable>
-                  </div>
+                {tab === 1 && (
+                  <Box paddingBlockStart="200">
+                    {cashbackSummary ? (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '16px' }}>
+                        <Card>
+                          <BlockStack gap="100">
+                            <Text as="p" tone="subdued">Total credited</Text>
+                            <Text as="p" variant="headingLg">{formatCashback(cashbackSummary.totalCredited)}</Text>
+                          </BlockStack>
+                        </Card>
+                        <Card>
+                          <BlockStack gap="100">
+                            <Text as="p" tone="subdued">Total deducted</Text>
+                            <Text as="p" variant="headingLg">{formatCashback(cashbackSummary.totalDeducted)}</Text>
+                          </BlockStack>
+                        </Card>
+                        <Card>
+                          <BlockStack gap="100">
+                            <Text as="p" tone="subdued">Available balance</Text>
+                            <Text as="p" variant="headingLg">{formatCashback(cashbackSummary.availableBalance)}</Text>
+                          </BlockStack>
+                        </Card>
+                      </div>
+                    ) : (
+                      <Text as="p" tone="subdued">
+                        {cashbackStatus === 'not_configured'
+                          ? 'Flits cashback is not configured for this environment.'
+                          : cashbackStatus === 'multiple_customers'
+                            ? 'Cashback is available for multiple customers and cannot be shown as one summary.'
+                            : cashbackStatus === 'unavailable'
+                              ? 'Cashback information is temporarily unavailable.'
+                              : 'Search for a customer to load cashback information.'}
+                      </Text>
+                    )}
+                  </Box>
                 )}
 
               </Box>
@@ -507,6 +593,19 @@ export default function AgentDashboard() {
           <Box paddingBlockStart="200">
             <Text as="p" tone="subdued">Customer: {confirm.customerName}</Text>
             <Text as="p" tone="subdued">Amount: {confirm.amountLabel}</Text>
+          </Box>
+          <Box paddingBlockStart="400">
+            <TextField
+              label="Note (optional)"
+              placeholder="Why is this refund being issued?"
+              multiline={3}
+              maxLength={NOTE_MAX_LENGTH}
+              showCharacterCount
+              autoComplete="off"
+              value={confirm.note ?? ''}
+              onChange={(v) => setConfirm(prev => ({ ...prev, note: v }))}
+              helpText={`Shown as the refund reason on the order in Shopify — the "Refunded" row that otherwise reads "No reason provided".`}
+            />
           </Box>
         </Modal.Section>
       </Modal>
@@ -593,8 +692,13 @@ export default function AgentDashboard() {
           />
         </Modal.Section>
       </Modal>
+
+      <OrderTimelineModal
+        open={timelineDlg.open}
+        order={timelineDlg.order}
+        onClose={closeTimelineDialog}
+      />
     </Page>
 
 	);
 }
-

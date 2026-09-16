@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Box, Card, Text, BlockStack, InlineGrid, InlineStack, TextField, Button, Banner, IndexTable, Badge, ButtonGroup, Icon } from '@shopify/polaris';
 import { CustomSelect } from '../components/CustomSelect';
 import { EditIcon, DeleteIcon, PersonIcon } from '@shopify/polaris-icons';
 import api from '../apiClient';
 import { useAuth } from '../auth/AuthContext';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 
 type Role = 'refund_agent' | 'platform_admin' | 'super_admin' | 'user_admin';
 type Tenant = { _id: string; name: string; shopDomain?: string };
@@ -13,6 +14,7 @@ export default function AdminUsers() {
   const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; display: string } | null>(null);
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [loadingTenants, setLoadingTenants] = useState<boolean>(false);
   const [audits, setAudits] = useState<any[]>([]);
@@ -30,17 +32,26 @@ export default function AdminUsers() {
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState('');
+  const [userShopFilter, setUserShopFilter] = useState('');
+  const [userStatusFilter, setUserStatusFilter] = useState<'active' | 'inactive'>('active');
+  const hasInitializedUserSearch = useRef(false);
+  const suppressNextUserSearch = useRef(false);
   
   const roleOfCurrent = String((user as any)?.role || '').toLowerCase();
   const canManage = user && (user as any).role && ['platform_admin', 'super_admin', 'user_admin'].includes(roleOfCurrent);
   const isSuperAdmin = roleOfCurrent === 'super_admin';
   const currentUserId = (user as any)?._id || '';
-  const [tab, setTab] = useState<'active' | 'inactive'>('active');
-
-  const loadUsers = async () => {
+  const loadUsers = async (filters = {
+    search: userSearch.trim(),
+    role: userRoleFilter,
+    storeId: userShopFilter,
+    status: userStatusFilter
+  }) => {
     try {
       setLoading(true);
-      const res = await api.get('/users', { params: { fields: 'name,email,role,storeId,isActive', status: tab } });
+      const res = await api.get('/users', { params: { fields: 'name,email,role,storeId,isActive', ...filters } });
       setUsers(res.data?.data?.data || []);
     } catch { /* ignore */ } finally { setLoading(false); }
   };
@@ -66,15 +77,38 @@ export default function AdminUsers() {
   };
 
   useEffect(() => {
-    if (isSuperAdmin && tab !== 'active') setTab('active');
     if (canManage) {
       loadUsers();
       if (!isSuperAdmin) loadTenants();
       setAuditPage(1); loadAudits(1);
     }
-  }, [canManage, isSuperAdmin, tab]);
+  }, [canManage, isSuperAdmin]);
 
   useEffect(() => { if (role === 'platform_admin') setStoreId(''); }, [role]);
+
+  useEffect(() => {
+    if (!canManage) return;
+    if (!hasInitializedUserSearch.current) {
+      hasInitializedUserSearch.current = true;
+      return;
+    }
+    if (suppressNextUserSearch.current) {
+      suppressNextUserSearch.current = false;
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      loadUsers({
+        search: userSearch.trim(),
+        role: userRoleFilter,
+        storeId: userShopFilter,
+        status: userStatusFilter
+      });
+    }, 400);
+    return () => window.clearTimeout(timer);
+    // Search is intentionally the only automatic filter; the remaining filters apply on button click.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userSearch, canManage]);
 
   const onSubmit = async (e: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -98,14 +132,19 @@ export default function AdminUsers() {
     } catch (e: any) { setMsg({ type: 'error', text: e?.response?.data?.message || 'Failed to create user' }); } finally { setSubmitting(false); }
   };
 
-  const onDeleteUser = async (id: string, display: string) => {
+  const askDeleteUser = (id: string, display: string) => {
     if (!canManage || !id) return;
-    if (!window.confirm(`Delete user ${display}? This will deactivate their account.`)) return;
+    setDeleteTarget({ id, display });
+  };
+
+  const onDeleteUser = async () => {
+    if (!deleteTarget) return;
+    const { id, display } = deleteTarget;
     setDeletingId(id); setMsg(null);
     try {
       await api.delete(`/users/${id}`);
       setMsg({ type: 'success', text: `User ${display} deleted.` }); loadUsers(); loadAudits();
-    } catch (e: any) { setMsg({ type: 'error', text: 'Failed to delete user' }); } finally { setDeletingId(null); }
+    } catch { setMsg({ type: 'error', text: 'Failed to delete user' }); } finally { setDeletingId(null); setDeleteTarget(null); }
   };
 
   const roleOptions = [
@@ -115,6 +154,27 @@ export default function AdminUsers() {
   ];
 
   const tenantOptions = tenants.map((t) => ({ label: t.name, value: t._id }));
+  const userRoleFilterOptions = [
+    { label: 'All roles', value: '' },
+    { label: 'Refund Agent', value: 'refund_agent' },
+    { label: 'Platform Admin', value: 'platform_admin' },
+    { label: 'Super Admin', value: 'super_admin' },
+    { label: 'User Admin', value: 'user_admin' }
+  ];
+  const userStatusFilterOptions = [
+    { label: 'Active users', value: 'active' },
+    { label: 'Inactive users', value: 'inactive' }
+  ];
+
+  const applyUserFilters = () => loadUsers();
+  const clearUserFilters = () => {
+    suppressNextUserSearch.current = true;
+    setUserSearch('');
+    setUserRoleFilter('');
+    setUserShopFilter('');
+    setUserStatusFilter('active');
+    loadUsers({ search: '', role: '', storeId: '', status: 'active' });
+  };
 
   return (
     <Box>
@@ -178,10 +238,41 @@ export default function AdminUsers() {
                 </div>
               </InlineStack>
             </Box>
-            
-            <Box padding="400">
+
+            <Box padding="400" borderBlockEndWidth="100" borderColor="border">
               <BlockStack gap="300">
-                {users.map((u: any) => {
+                <TextField
+                  label="Search users"
+                  labelHidden
+                  placeholder="Search name or email"
+                  value={userSearch}
+                  onChange={setUserSearch}
+                  autoComplete="off"
+                  clearButton
+                  onClearButtonClick={() => setUserSearch('')}
+                />
+                <InlineGrid columns={{ xs: 1, sm: 3 }} gap="200">
+                  <CustomSelect options={userRoleFilterOptions} value={userRoleFilter} onChange={setUserRoleFilter} />
+                  <CustomSelect
+                    options={[{ label: 'All shops', value: '' }, ...tenantOptions]}
+                    value={userShopFilter}
+                    onChange={setUserShopFilter}
+                    disabled={loadingTenants || isSuperAdmin}
+                    placeholder="All shops"
+                  />
+                  <CustomSelect options={userStatusFilterOptions} value={userStatusFilter} onChange={(value) => setUserStatusFilter(value as 'active' | 'inactive')} />
+                </InlineGrid>
+                <InlineStack gap="200">
+                  <Button onClick={applyUserFilters} loading={loading}>Apply filters</Button>
+                  <Button onClick={clearUserFilters} disabled={loading}>Clear</Button>
+                </InlineStack>
+              </BlockStack>
+            </Box>
+
+            <div style={{ maxHeight: '480px', overflowY: 'auto' }}>
+              <Box padding="400">
+                <BlockStack gap="300">
+                  {users.map((u: any) => {
                   const id = u.id || u._id;
                   const isSelf = id === currentUserId;
                   const display = u.name || u.email || id;
@@ -215,15 +306,16 @@ export default function AdminUsers() {
                         <InlineStack align="end" gap="200" blockAlign="center">
                           <ButtonGroup>
                             <Button icon={EditIcon} variant="tertiary" onClick={() => {}} disabled />
-                             <Button icon={DeleteIcon} variant="tertiary" onClick={() => onDeleteUser(id, display)} disabled={isSelf || !canManage} loading={deletingId === id} />
+                             <Button icon={DeleteIcon} variant="tertiary" onClick={() => askDeleteUser(id, display)} disabled={isSelf || !canManage} loading={deletingId === id} />
                           </ButtonGroup>
                         </InlineStack>
                       </InlineGrid>
                     </Box>
                   );
-                })}
-              </BlockStack>
-            </Box>
+                  })}
+                </BlockStack>
+              </Box>
+            </div>
           </Card>
 
           {/* Audit Logs */}
@@ -265,7 +357,17 @@ export default function AdminUsers() {
           </Card>
         </BlockStack>
       </InlineGrid>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        title="Delete user"
+        message={`Delete user ${deleteTarget?.display ?? ''}? This will deactivate their account.`}
+        confirmLabel="Delete"
+        destructive
+        loading={!!deletingId}
+        onConfirm={onDeleteUser}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </Box>
   );
 }
-
