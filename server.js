@@ -26,8 +26,9 @@ app.use(express.static(path.join(__dirname, "public")));
 app.use(helmet());
 
 // Body parser, reading data from body into req.body
-app.use(express.json({ limit: "10kb" }));
-app.use(express.urlencoded({ extended: true, limit: "10kb" }));
+// 100kb: draft-order payloads carry up to 100 line items.
+app.use(express.json({ limit: "100kb" }));
+app.use(express.urlencoded({ extended: true, limit: "100kb" }));
 app.use(cookieParser());
 app.use(compression());
 
@@ -42,8 +43,18 @@ const limiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   keyGenerator: ipKeyGenerator,
   message: "Too many requests from this IP, please try again in an hour!",
+  // Draft orders have their own, higher limit (typeahead + live totals).
+  skip: (req) => req.originalUrl.startsWith("/api/v1/draft-orders"),
 });
 app.use("/api", limiter);
+
+const draftOrderLimiter = rateLimit({
+  max: 1000,
+  windowMs: 60 * 60 * 1000,
+  keyGenerator: ipKeyGenerator,
+  message: "Too many draft order requests from this IP, please try again later.",
+});
+app.use("/api/v1/draft-orders", draftOrderLimiter);
 
 const orderRouter = require("./routes/orderRoutes");
 const tenantRouter = require("./routes/tenantRoutes");
@@ -53,6 +64,7 @@ const userRouter = require("./routes/userRoutes");
 const webhookRoutes = require("./routes/webhook");
 const refundRulesRouter = require("./routes/refundRulesRoutes");
 const userAuditRouter = require("./routes/userAuditRoutes");
+const draftOrderRouter = require("./routes/draftOrderRoutes");
 
 const allowedOrigins = [
   "http://localhost:5173", // React dev server
@@ -82,6 +94,7 @@ app.use("/api/v1/tenants", tenantRouter);
 app.use("/api/v1/refund-rules", refundRulesRouter);
 app.use("/api/v1/refund-stats", refundStatRouter);
 app.use("/api/v1/user-audits", userAuditRouter);
+app.use("/api/v1/draft-orders", draftOrderRouter);
 
 // Serve Users-only OpenAPI spec and Swagger UI
 try {
@@ -168,6 +181,19 @@ try {
   );
 } catch (e) {
   console.warn("User Audit Swagger docs not loaded:", e.message);
+}
+// Serve Draft Orders OpenAPI spec and Swagger UI
+try {
+  const doSpecPath = path.join(__dirname, "docs", "openapi.draft-orders.json");
+  const doOpenapi = JSON.parse(fs.readFileSync(doSpecPath, "utf-8"));
+  app.get("/openapi.draft-orders.json", (req, res) => res.json(doOpenapi));
+  app.use(
+    "/api-docs/draft-orders",
+    swaggerUi.serveFiles(doOpenapi, {}),
+    swaggerUi.setup(doOpenapi),
+  );
+} catch (e) {
+  console.warn("Draft Orders Swagger docs not loaded:", e.message);
 }
 app.use(globalErrorHandler);
 

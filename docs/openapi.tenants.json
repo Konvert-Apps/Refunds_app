@@ -89,7 +89,7 @@
       "get": {
         "security": [{ "bearerAuth": [] }],
         "tags": ["Tenants"],
-        "summary": "List tenants (super_admin, platform_admin)",
+        "summary": "List tenants (global_admin, platform_admin)",
         "parameters": [
           { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
           { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } },
@@ -104,7 +104,7 @@
       "post": {
         "security": [{ "bearerAuth": [] }],
         "tags": ["Tenants"],
-        "summary": "Create tenant (super_admin, platform_admin)",
+        "summary": "Create tenant (global_admin, platform_admin)",
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantCreateRequest" } } } },
         "responses": {
           "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantDocResponse" } } } },
@@ -117,7 +117,7 @@
       "get": {
         "security": [{ "bearerAuth": [] }],
         "tags": ["Tenants"],
-        "summary": "Get tenant (super_admin, platform_admin)",
+        "summary": "Get tenant (global_admin, platform_admin)",
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "responses": {
           "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantDocResponse" } } } },
@@ -128,7 +128,7 @@
       "patch": {
         "security": [{ "bearerAuth": [] }],
         "tags": ["Tenants"],
-        "summary": "Update tenant (super_admin, platform_admin)",
+        "summary": "Update tenant (global_admin, platform_admin)",
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantUpdateRequest" } } } },
         "responses": {
@@ -140,7 +140,7 @@
       "delete": {
         "security": [{ "bearerAuth": [] }],
         "tags": ["Tenants"],
-        "summary": "Delete tenant (super_admin, platform_admin)",
+        "summary": "Delete tenant (global_admin, platform_admin)",
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "responses": {
           "204": { "description": "Deleted" },

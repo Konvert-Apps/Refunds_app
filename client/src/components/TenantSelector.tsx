@@ -3,6 +3,7 @@ import { Box, Text, InlineStack } from '@shopify/polaris';
 import { CustomSelect } from './CustomSelect';
 import api, { setTenantHeader } from '../apiClient';
 import { useAuth } from '../auth/AuthContext';
+import { isMultiTenantRole } from '../auth/roles';
 
 interface Tenant { _id: string; name: string; shopDomain?: string }
 interface TenantListResponse { data: { data: Tenant[] }; results?: number }
@@ -13,8 +14,8 @@ export default function TenantSelector() {
   const [loading, setLoading] = useState(false);
 
   const isAdmin = useMemo(() => {
-    const role = user?.role?.toLowerCase();
-    return role === 'platform_admin' || role === 'user_admin' || role === 'admin';
+    // Only roles that can switch stores get the selector.
+    return isMultiTenantRole(user?.role);
   }, [user]);
 
   useEffect(() => {

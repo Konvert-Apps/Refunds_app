@@ -39,7 +39,7 @@
           "name": { "type": "string" },
           "email": { "type": "string", "format": "email" },
           "phone": { "type": "string", "nullable": true },
-          "role": { "type": "string", "enum": ["super_admin", "refund_agent", "platform_admin"] },
+          "role": { "type": "string", "enum": ["global_admin", "brand_admin", "brand_user", "brand_viewer", "platform_admin", "super_admin", "user_admin", "refund_agent"] },
           "storeId": { "type": "string", "nullable": true }
         }
       },
@@ -50,8 +50,8 @@
           "name": { "type": "string" },
           "email": { "type": "string", "format": "email" },
           "phone": { "type": "string" },
-          "storeId": { "type": "string", "description": "Required for non-platform_admin roles" },
-          "role": { "type": "string", "enum": ["super_admin", "refund_agent", "platform_admin"], "description": "Optional during signup, server may set default" },
+          "storeId": { "type": "string", "description": "Required for every role except global_admin and platform_admin" },
+          "role": { "type": "string", "enum": ["global_admin", "brand_admin", "brand_user", "brand_viewer", "platform_admin", "super_admin", "user_admin", "refund_agent"], "description": "Optional during signup, server may set default" },
           "password": { "type": "string", "minLength": 8 },
           "passwordConfirm": { "type": "string" }
         }
@@ -92,8 +92,8 @@
           "name": { "type": "string" },
           "email": { "type": "string", "format": "email" },
           "phone": { "type": "string" },
-          "storeId": { "type": "string", "description": "Required unless role is platform_admin" },
-          "role": { "type": "string", "enum": ["super_admin", "refund_agent", "platform_admin"], "default": "refund_agent" },
+          "storeId": { "type": "string", "description": "Required unless role is global_admin or platform_admin" },
+          "role": { "type": "string", "enum": ["global_admin", "brand_admin", "brand_user", "brand_viewer", "platform_admin", "super_admin", "user_admin", "refund_agent"], "default": "brand_viewer", "description": "Only global_admin, brand_admin, brand_user and brand_viewer can be assigned; platform_admin, super_admin, user_admin and refund_agent are deprecated legacy roles that existing users keep. global_admin and legacy platform_admin may assign any current role; brand_admin may assign brand_user and brand_viewer for its own store." },
           "password": { "type": "string", "minLength": 8 },
           "passwordConfirm": { "type": "string" }
         }
@@ -120,7 +120,7 @@
           "name": { "type": "string" },
           "email": { "type": "string", "format": "email" },
           "phone": { "type": "string" },
-          "role": { "type": "string", "enum": ["super_admin", "refund_agent", "platform_admin"] },
+          "role": { "type": "string", "enum": ["global_admin", "brand_admin", "brand_user", "brand_viewer", "platform_admin", "super_admin", "user_admin", "refund_agent"] },
           "isActive": { "type": "boolean", "description": "Set to true to reactivate a soft-deleted user" }
         }
       },
@@ -243,7 +243,7 @@
         "security": [{ "bearerAuth": [] }],
         "tags": ["Users"],
         "summary": "List users (admins)",
-        "description": "Role-based scoping: super_admin sees only users assigned to their tenant (storeId). platform_admin and user_admin can see all users.",
+        "description": "Role-based scoping: store-locked roles (brand_admin, legacy super_admin) see only users assigned to their own store. global_admin, platform_admin and user_admin can see all users.",
         "parameters": [
           { "name": "status", "in": "query", "schema": { "type": "string", "enum": ["active", "inactive", "all"], "default": "active" }, "description": "Filter by user status: active (default), inactive, or all (requires platform_admin/ALL tenant selection)" },
           { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
@@ -260,7 +260,7 @@
         "security": [{ "bearerAuth": [] }],
         "tags": ["Users"],
         "summary": "Create user (admins)",
-        "description": "Only super_admin and platform_admin. storeId required unless role is platform_admin. Side effect: creates a USER_CREATED audit record capturing actor, target user, tenant (if applicable), and a snapshot of name/email/role/phone.",
+        "description": "Requires the manageUsers capability (global_admin, brand_admin, and the legacy platform_admin, super_admin, user_admin). A brand_admin can only create brand_user and brand_viewer, and only in its own store. storeId required unless role is global_admin. Side effect: creates a USER_CREATED audit record capturing actor, target user, tenant (if applicable), and a snapshot of name/email/role/phone.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CreateUserRequest" } } } },
         "responses": {
           "201": { "description": "Created", "content": { "application/json": { "schema": { "type": "object", "properties": { "status": { "type": "string" }, "data": { "type": "object", "properties": { "user": { "$ref": "#/components/schemas/UserPublic" } } } } } } } },
@@ -297,10 +297,10 @@
         "security": [{ "bearerAuth": [] }],
         "tags": ["Users"],
         "summary": "Delete user (admins)",
-        "description": "Soft-deactivates the user by default. If the query parameter 'permanent=true' is supplied and the caller is a platform_admin, the endpoint will attempt a permanent (hard) delete of the inactive user and return a deletion summary.",
+        "description": "Soft-deactivates the user by default. If the query parameter 'permanent=true' is supplied and the caller is a global_admin or platform_admin, the endpoint will attempt a permanent (hard) delete of the inactive user and return a deletion summary.",
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "permanent", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "If true and caller is platform_admin, perform a permanent delete (only allowed for already-inactive users). Returns a deletion summary." }
+          { "name": "permanent", "in": "query", "required": false, "schema": { "type": "boolean" }, "description": "If true and caller is global_admin or platform_admin, perform a permanent delete (only allowed for already-inactive users). Returns a deletion summary." }
         ],
         "responses": {
           "204": { "description": "Soft-deleted (no content)" },

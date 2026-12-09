@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Box, CircularProgress } from '@mui/material';
 import api, { setTenantHeader } from '../apiClient';
 import { useAuth } from './AuthContext';
+import { isStoreLockedRole } from './roles';
 
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
 	const { user, setUser } = useAuth();
@@ -15,11 +16,12 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
 					if (!mounted) return;
 										const me = res.data?.data?.data || null;
 										setUser(me);
-										// Auto-bind agents to their tenant in client header
-										const role = me?.role || (Array.isArray(me?.roles) ? me.roles[0] : null);
-										if (role === 'refund_agent' && me?.storeId) {
-											setTenantHeader(String(me.storeId));
-										}
+											// Store-locked roles are bound to their own store in the client header
+											// (this also replaces a stale id left in localStorage by an earlier session).
+											const role = me?.role || (Array.isArray(me?.roles) ? me.roles[0] : null);
+											if (isStoreLockedRole(role) && me?.storeId) {
+												setTenantHeader(String(me.storeId?._id || me.storeId));
+											}
 				})
 				.catch(() => {})
 				.finally(() => { if (mounted) setLoading(false); });

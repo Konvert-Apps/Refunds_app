@@ -1,11 +1,15 @@
 const Tenant = require("../models/tenantModel");
+const { isStoreLocked, isMultiTenant } = require("../utils/roles");
 
 /**
  * Middleware to attach tenant context to the request.
- * 
- * - Checks for tenant ID in `x-tenant-id` header or `req.user.tenantId`.
- * - Loads tenant from DB and attaches it to `req.tenant`.
- * - Throws 404 if tenant not found.
+ *
+ * - Store-locked roles (brand_admin, brand_user, brand_viewer and the legacy
+ *   super_admin / refund_agent) are always scoped to their own storeId. They may
+ *   not switch stores; a mismatching x-tenant-id header is rejected.
+ * - Multi-store roles (global_admin and the legacy platform_admin / user_admin)
+ *   must send x-tenant-id; `ALL` leaves req.tenant unset on purpose.
+ * - Anything else is refused.
  */
 module.exports = async function tenantMiddleware(req, res, next) {
   try {
@@ -13,8 +17,7 @@ module.exports = async function tenantMiddleware(req, res, next) {
     const role = req.user?.role || (Array.isArray(req.user?.roles) ? req.user.roles[0] : null);
     const userTenantId = req.user?.storeId || req.user?.tenantId || null; // storeId references Tenant
 
-    // Refund agents and super_admin are always scoped to their assigned tenant (storeId)
-    if (role === 'refund_agent' || role === 'super_admin') {
+    if (isStoreLocked(role)) {
       if (!userTenantId) {
         return res.status(403).json({ error: "No tenant assigned to your account" });
       }
@@ -27,13 +30,11 @@ module.exports = async function tenantMiddleware(req, res, next) {
       return next();
     }
 
-    // Admin roles that can switch: require explicit x-tenant-id header
-    const adminRoles = new Set(['platform_admin', 'user_admin']);
-    if (adminRoles.has(String(role))) {
+    if (isMultiTenant(role)) {
       if (!headerTenantId) {
         return res.status(400).json({ error: "Tenant ID missing" });
       }
-      if (String(headerTenantId).toUpperCase() === 'ALL') {
+      if (String(headerTenantId).toUpperCase() === "ALL") {
         // Explicitly request all tenants scope: do not attach req.tenant
         return next();
       }
@@ -43,12 +44,7 @@ module.exports = async function tenantMiddleware(req, res, next) {
       return next();
     }
 
-    // Fallback: require header (legacy roles)
-    if (!headerTenantId) return res.status(400).json({ error: "Tenant ID missing" });
-    const tenant = await Tenant.findById(headerTenantId);
-    if (!tenant) return res.status(404).json({ error: "Tenant not found" });
-    req.tenant = tenant;
-    return next();
+    return res.status(403).json({ error: "Your account has no valid role" });
   } catch (err) {
     console.error("Tenant resolution failed:", err.message);
     res.status(500).json({ error: "Failed to resolve tenant context" });

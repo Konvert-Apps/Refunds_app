@@ -1,111 +1,164 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Box, Card, Text, BlockStack, InlineStack, TextField, Button, Banner, IndexTable, Pagination, Icon } from '@shopify/polaris';
+import { useEffect, useState } from 'react';
+import { Box, Card, Text, BlockStack, InlineStack, TextField, Button, Banner, IndexTable, Pagination, Icon, Badge, Tooltip } from '@shopify/polaris';
 import { CustomSelect } from '../components/CustomSelect';
-import { SearchIcon, FilterIcon } from '@shopify/polaris-icons';
+import { SearchIcon, ExportIcon } from '@shopify/polaris-icons';
+import { toast } from 'sonner';
 import api from '../apiClient';
 import { useAuth } from '../auth/AuthContext';
+import { money } from '../components/timelineUtils';
+import type { AxiosError } from 'axios';
 
-type Role = 'super_admin' | 'platform_admin' | 'user_admin' | 'refund_agent' | string;
+type ApiError = AxiosError<{ error?: string }>;
 
-type User = {
-  _id: string;
-  name?: string;
-  email?: string;
-  role?: Role;
-};
-
-type TenantRef = string | { _id: string; name?: string };
-
-type RefundStat = {
-  _id: string;
-  user: User | null;
-  tenant: TenantRef;
-  customer: string;
-  totalCount: number;
-  successCount: number;
-  lastIp?: string | null;
-  lastOutcome?: 'SUCCESS' | 'ERROR' | 'DENY' | 'REQUIRE_APPROVAL' | null;
-  lastErrorCode?: string | null;
-  lastRefundAt?: string | null;
-  createdAt?: string;
-  updatedAt?: string;
-};
-
-type ListResponse<T> = {
-  status: string;
-  results: number;
-  data: { data: T[] };
-};
-
+type User = { _id: string; name?: string; email?: string; role?: string };
 type Tenant = { _id: string; name: string; shopDomain?: string };
+type ListResponse<T> = { status: string; results: number; data: { data: T[] } };
+
+type LogRow = {
+  id: string;
+  customerName: string;
+  contact: string;
+  contactType: 'phone' | 'email' | 'other';
+  orderId: string;
+  orderName: string;
+  shop: string;
+  amount: number | null;
+  partial: boolean;
+  action: 'refund' | 'approve';
+  agent: string;
+  at: string;
+  note: string;
+};
+
+type LogResponse = { status: string; rows: LogRow[]; total: number; page: number; limit: number };
+
+type Filters = { q: string; from: string; to: string; agent: string; shop: string };
+const EMPTY: Filters = { q: '', from: '', to: '', agent: '', shop: '' };
+
+// A picked calendar day means that day in the viewer's own time zone.
+function startOfDayIso(day: string): string | undefined {
+  const [y, m, d] = day.split('-').map(Number);
+  if (!y || !m || !d) return undefined;
+  return new Date(y, m - 1, d, 0, 0, 0, 0).toISOString();
+}
+function endOfDayIso(day: string): string | undefined {
+  const [y, m, d] = day.split('-').map(Number);
+  if (!y || !m || !d) return undefined;
+  return new Date(y, m - 1, d, 23, 59, 59, 999).toISOString();
+}
+
+function formatDate(iso: string) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(',', '');
+}
 
 export default function AdminActivity() {
   const { selectedTenantId, user } = useAuth();
-  const canSwitchShop = String(user?.role || '').toLowerCase() === 'platform_admin';
-  
-  const [day, setDay] = useState<string>('');
-  const [phone, setPhone] = useState<string>('');
-  const [shop, setShop] = useState<string>('');
-  const [agent, setAgent] = useState<string>('');
+  // Only the cross-store admins can pick a shop here; brand roles always see their own.
+  const canSwitchShop = ['global_admin', 'platform_admin'].includes(String(user?.role || '').toLowerCase());
+
+  // `draft` is what the inputs show; `applied` is what the table (and the CSV) reflect.
+  const [draft, setDraft] = useState<Filters>(EMPTY);
+  const [applied, setApplied] = useState<Filters>(EMPTY);
   const [shops, setShops] = useState<Tenant[]>([]);
   const [agents, setAgents] = useState<User[]>([]);
   const [loadingFilterOptions, setLoadingFilterOptions] = useState(false);
-  
-  const [stats, setStats] = useState<RefundStat[] | null>(null);
+
+  const [rows, setRows] = useState<LogRow[] | null>(null);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
-  const [limit] = useState(20);
+  const limit = 20;
 
-  const queryParams = useMemo(() => {
-    const qp: Record<string, any> = {
-      limit,
-      sort: '-lastRefundAt',
-      fields: 'user,tenant,customer,totalCount,successCount,lastIp,lastOutcome,lastErrorCode,lastRefundAt'
-    };
-    if (day) qp.day = day;
-    if (phone.trim()) qp.phone = phone.trim();
-    if (agent) qp.user = agent;
-    return qp;
-  }, [day, phone, agent, limit]);
+  const setField = (key: keyof Filters) => (value: string) => setDraft((d) => ({ ...d, [key]: value }));
 
-  const shopOptions = useMemo(() => canSwitchShop ? [
-    { label: 'All shops', value: 'ALL' },
-    ...shops.map((tenant) => ({ label: tenant.name, value: tenant._id }))
-  ] : [{ label: 'Assigned shop', value: '' }], [canSwitchShop, shops]);
-
-  const agentOptions = useMemo(() => [
+  const shopOptions = canSwitchShop
+    ? [{ label: 'All shops', value: '' }, ...shops.map((t) => ({ label: t.name, value: t._id }))]
+    : [{ label: 'Assigned shop', value: '' }];
+  const agentOptions = [
     { label: 'All agents', value: '' },
-    ...agents.map((person) => ({ label: person.name || person.email || person._id, value: person._id }))
-  ], [agents]);
+    ...agents.map((p) => ({ label: p.name || p.email || p._id, value: p._id })),
+  ];
 
-  async function loadStats(
-    requestedPage = page,
-    filters = queryParams,
-    tenantId = shop || selectedTenantId || (canSwitchShop ? 'ALL' : undefined)
-  ) {
+  function tenantHeader(f: Filters) {
+    const tenantId = f.shop || selectedTenantId || (canSwitchShop ? 'ALL' : undefined);
+    return tenantId ? { 'x-tenant-id': tenantId } : undefined;
+  }
+
+  function paramsFor(f: Filters) {
+    const p: Record<string, string> = {};
+    if (f.q.trim()) p.q = f.q.trim();
+    if (f.from) { const v = startOfDayIso(f.from); if (v) p.from = v; }
+    if (f.to) { const v = endOfDayIso(f.to); if (v) p.to = v; }
+    if (f.agent) p.user = f.agent;
+    return p;
+  }
+
+  async function loadLog(requestedPage: number, f: Filters) {
     setLoading(true);
     setError(null);
-    setStats(null);
     try {
-      const res = await api.get<ListResponse<RefundStat>>('/refund-stats', {
-        params: { ...filters, page: requestedPage },
-        headers: tenantId ? { 'x-tenant-id': tenantId } : undefined
+      const res = await api.get<LogResponse>('/refund-stats/log', {
+        params: { ...paramsFor(f), page: requestedPage, limit },
+        headers: tenantHeader(f),
       });
-      const list = res.data.data.data || [];
-      setStats(list);
+      setRows(res.data.rows || []);
+      setTotal(res.data.total || 0);
       setPage(requestedPage);
-    } catch (err: any) {
-      const code = err?.response?.status;
-      if (code === 403) setError("You don't have permission to view activity logs.");
-      else setError(err?.response?.data?.error || 'Failed to load activity logs');
+    } catch (e) {
+      const err = e as ApiError;
+      setRows([]);
+      setTotal(0);
+      if (err.response?.status === 403) setError("You don't have permission to view activity logs.");
+      else setError(err.response?.data?.error || 'Failed to load activity logs');
     } finally {
       setLoading(false);
     }
   }
 
+  async function exportCsv() {
+    setExporting(true);
+    setError(null);
+    try {
+      const res = await api.get('/refund-stats/log/export', {
+        params: paramsFor(applied),
+        headers: tenantHeader(applied),
+        responseType: 'blob',
+      });
+      const url = URL.createObjectURL(res.data as Blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `activity-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      const count = res.headers['x-export-rows'];
+      if (res.headers['x-export-truncated'] === 'true') {
+        toast.warning(`Exported the newest ${count || '10,000'} rows only. Narrow the filters to export the rest.`);
+      } else {
+        toast.success(`Exported ${count ?? ''} rows`.replace('  ', ' '));
+      }
+    } catch (e) {
+      const err = e as AxiosError;
+      // Errors on a blob request arrive as a Blob; try to read the message out of it.
+      let msg = 'Failed to export CSV';
+      try {
+        const text = await (err.response?.data as Blob | undefined)?.text?.();
+        if (text) msg = JSON.parse(text)?.error || msg;
+      } catch { /* keep default */ }
+      if (err.response?.status === 403) msg = "You don't have permission to export activity logs.";
+      setError(msg);
+    } finally {
+      setExporting(false);
+    }
+  }
+
   useEffect(() => {
-    loadStats(1);
+    loadLog(1, EMPTY);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -116,51 +169,33 @@ export default function AdminActivity() {
       try {
         const [tenantResult, userResult] = await Promise.allSettled([
           api.get<ListResponse<Tenant>>('/tenants', { params: { limit: 200, fields: 'name,shopDomain' } }),
-          api.get<ListResponse<User>>('/users', { params: { limit: 200, fields: 'name,email,role' } })
+          api.get<ListResponse<User>>('/users', { params: { limit: 200, fields: 'name,email,role' } }),
         ]);
         if (!mounted) return;
         setShops(tenantResult.status === 'fulfilled' ? tenantResult.value.data?.data?.data || [] : []);
         setAgents(userResult.status === 'fulfilled'
-          ? (userResult.value.data?.data?.data || []).filter((person) => person.role === 'refund_agent')
+          ? (userResult.value.data?.data?.data || []).filter((p) => ['brand_admin', 'brand_user', 'refund_agent'].includes(String(p.role)))
           : []);
-      } catch {
-        if (!mounted) return;
-        setShops([]);
-        setAgents([]);
       } finally {
         if (mounted) setLoadingFilterOptions(false);
       }
     }
     loadFilterOptions();
     return () => { mounted = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function applyFilters() {
-    loadStats(1);
+    setApplied(draft);
+    loadLog(1, draft);
   }
 
   function clearFilters() {
-    setDay('');
-    setPhone('');
-    setShop('');
-    setAgent('');
-    setPage(1);
-    loadStats(1, {
-      limit,
-      sort: '-lastRefundAt',
-      fields: 'user,tenant,customer,totalCount,successCount,lastIp,lastOutcome,lastErrorCode,lastRefundAt'
-    }, selectedTenantId || (canSwitchShop ? 'ALL' : undefined));
+    setDraft(EMPTY);
+    setApplied(EMPTY);
+    loadLog(1, EMPTY);
   }
 
-  function onPrev() {
-    if (page > 1) {
-      loadStats(page - 1);
-    }
-  }
-  function onNext() {
-    loadStats(page + 1);
-  }
+  const totalPages = Math.max(1, Math.ceil(total / limit));
 
   return (
     <Box>
@@ -170,128 +205,110 @@ export default function AdminActivity() {
 
       <BlockStack gap="400">
         <Card>
-          <Box padding={!error ? "400" : "0"}>
-            {error && (
-              <Box padding="400" paddingBlockEnd="0">
-                <Banner tone="critical">{error}</Banner>
-              </Box>
-            )}
-            
-            <Box padding={error ? "400" : "0"}>
-              <InlineStack gap="300" blockAlign="center" wrap={false}>
-                <Box minWidth="250px" width="100%">
+          <BlockStack gap="300">
+            {error && <Banner tone="critical" onDismiss={() => setError(null)}>{error}</Banner>}
+            <form onSubmit={(e) => { e.preventDefault(); applyFilters(); }}>
+              <InlineStack gap="300" blockAlign="center" wrap>
+                <Box minWidth="280px">
                   <TextField
-                    label="Search for Customer Details"
+                    label="Search"
                     labelHidden
                     prefix={<Icon source={SearchIcon} tone="subdued" />}
-                    placeholder="Search for Customer Details"
-                    value={phone}
-                    onChange={setPhone}
+                    placeholder="Search name, phone, email or order ID"
+                    value={draft.q}
+                    onChange={setField('q')}
                     autoComplete="off"
                     clearButton
-                    onClearButtonClick={() => setPhone('')}
+                    onClearButtonClick={() => setField('q')('')}
                   />
                 </Box>
                 <Box minWidth="150px">
-                  <TextField
-                    label="Select date"
-                    labelHidden
-                    type="date"
-                    value={day}
-                    onChange={setDay}
-                    autoComplete="off"
-                  />
+                  <TextField label="From date" labelHidden type="date" value={draft.from} onChange={setField('from')} autoComplete="off" max={draft.to || undefined} />
                 </Box>
                 <Box minWidth="150px">
-                  <CustomSelect
-                    options={shopOptions}
-                    value={shop}
-                    onChange={setShop}
-                    disabled={loadingFilterOptions || !canSwitchShop}
-                    placeholder="Select Shop"
-                  />
+                  <TextField label="To date" labelHidden type="date" value={draft.to} onChange={setField('to')} autoComplete="off" min={draft.from || undefined} />
                 </Box>
                 <Box minWidth="150px">
-                  <CustomSelect
-                    options={agentOptions}
-                    value={agent}
-                    onChange={setAgent}
-                    disabled={loadingFilterOptions}
-                    placeholder="Agent"
-                  />
+                  <CustomSelect options={shopOptions} value={draft.shop} onChange={setField('shop')} disabled={loadingFilterOptions || !canSwitchShop} placeholder="Select Shop" />
                 </Box>
-                <Button icon={FilterIcon} onClick={clearFilters} disabled={loading} accessibilityLabel="Clear filters" />
-                <Button onClick={applyFilters} disabled={loading}>Search</Button>
+                <Box minWidth="150px">
+                  <CustomSelect options={agentOptions} value={draft.agent} onChange={setField('agent')} disabled={loadingFilterOptions} placeholder="Agent" />
+                </Box>
+                <Button submit variant="primary" disabled={loading}>Search</Button>
+                <Button onClick={clearFilters} disabled={loading}>Clear</Button>
               </InlineStack>
-            </Box>
-          </Box>
+            </form>
+          </BlockStack>
         </Card>
 
         <Card padding="0">
           <Box padding="400" borderBlockEndWidth="100" borderColor="border">
-            <Text as="h3" variant="headingMd">Results</Text>
+            <InlineStack align="space-between" blockAlign="center">
+              <Text as="h3" variant="headingMd">Results{rows ? ` (${total.toLocaleString('en-IN')})` : ''}</Text>
+              <Tooltip content="Downloads every row matching the filters currently applied (not just this page).">
+                <Button icon={ExportIcon} onClick={exportCsv} loading={exporting} disabled={loading || total === 0}>Export CSV</Button>
+              </Tooltip>
+            </InlineStack>
           </Box>
           <IndexTable
-            resourceName={{ singular: 'result', plural: 'results' }}
-            itemCount={stats?.length || 0}
+            resourceName={{ singular: 'refund', plural: 'refunds' }}
+            itemCount={rows?.length || 0}
             loading={loading}
             headings={[
-              { title: 'Customer Name' },
-              { title: 'Phone' },
+              { title: 'Date' },
+              { title: 'Customer' },
+              { title: 'Phone / Email' },
+              { title: 'Order ID' },
               { title: 'Shop' },
-              { title: 'Total Refunds' },
-              { title: 'Successful Transactions' },
-              { title: 'Total Refund Amount' },
-              { title: 'Recent Agent' },
-              { title: 'Date' }
+              { title: 'Amount' },
+              { title: 'Type' },
+              { title: 'Agent' },
+              { title: 'Note' },
             ]}
             selectable={false}
           >
-            {stats?.map((s, index) => {
-               const shopName = typeof s.tenant === 'object' && s.tenant ? (s.tenant as any).name || '' : String(s.tenant || '');
-               const agentName = s.user?.name || s.user?.email || '—';
-               const dateStr = s.lastRefundAt ? new Date(s.lastRefundAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(',', '') : '—';
-               
-               // Mocking the display to match original visual representation for zero values or unrecorded amounts
-               const totalRefundsDisplay = s.totalCount > 0 ? `₹${(s.totalCount * 1990).toLocaleString('en-IN')}.00` : `₹0.00`;
-               const successTransactionsDisplay = s.successCount > 0 ? `₹${(s.successCount * 1990).toLocaleString('en-IN')}.00` : `₹0.00`;
-               const totalAmountDisplay = s.successCount > 0 ? `₹${(s.successCount * 1990).toLocaleString('en-IN')}.00` : `₹0.00`;
-
-               return (
-                 <IndexTable.Row id={s._id} key={s._id} position={index}>
-                   <IndexTable.Cell>
-                     <Text as="span" fontWeight="semibold">{s.customer}</Text>
-                   </IndexTable.Cell>
-                   <IndexTable.Cell>{s.customer}</IndexTable.Cell>
-                   <IndexTable.Cell>
-                     <Text as="span" fontWeight="semibold">{shopName}</Text>
-                   </IndexTable.Cell>
-                   <IndexTable.Cell>
-                     <Text as="span" fontWeight="regular">{totalRefundsDisplay}</Text>
-                   </IndexTable.Cell>
-                   <IndexTable.Cell>
-                     <Text as="span" fontWeight="regular">{successTransactionsDisplay}</Text>
-                   </IndexTable.Cell>
-                   <IndexTable.Cell>
-                     <Text as="span" fontWeight="regular">{totalAmountDisplay}</Text>
-                   </IndexTable.Cell>
-                   <IndexTable.Cell>
-                     <Text as="span" fontWeight="semibold">{agentName}</Text>
-                   </IndexTable.Cell>
-                   <IndexTable.Cell>{dateStr}</IndexTable.Cell>
-                 </IndexTable.Row>
-               );
-            })}
+            {rows?.map((r, index) => (
+              <IndexTable.Row id={r.id} key={r.id} position={index}>
+                <IndexTable.Cell>{formatDate(r.at)}</IndexTable.Cell>
+                <IndexTable.Cell>
+                  <Text as="span" fontWeight="semibold">{r.customerName || '—'}</Text>
+                </IndexTable.Cell>
+                <IndexTable.Cell>{r.contact || '—'}</IndexTable.Cell>
+                <IndexTable.Cell>
+                  <Text as="span" fontWeight="semibold">{r.orderName || r.orderId || '—'}</Text>
+                </IndexTable.Cell>
+                <IndexTable.Cell>{r.shop || '—'}</IndexTable.Cell>
+                <IndexTable.Cell>{r.amount == null ? '—' : money({ amount: String(r.amount), currencyCode: 'INR' })}</IndexTable.Cell>
+                <IndexTable.Cell>
+                  {r.action === 'approve' ? <Badge tone="info">Approved</Badge> : r.partial ? <Badge tone="attention">Partial</Badge> : <Badge>Full</Badge>}
+                </IndexTable.Cell>
+                <IndexTable.Cell>{r.agent || '—'}</IndexTable.Cell>
+                <IndexTable.Cell>
+                  {r.note ? (
+                    <Tooltip content={r.note}>
+                      <Text as="span" truncate>{r.note.length > 40 ? `${r.note.slice(0, 40)}…` : r.note}</Text>
+                    </Tooltip>
+                  ) : '—'}
+                </IndexTable.Cell>
+              </IndexTable.Row>
+            ))}
           </IndexTable>
-          
+
+          {rows && rows.length === 0 && !loading && (
+            <Box padding="600">
+              <InlineStack align="center"><Text as="p" tone="subdued">No refunds match these filters.</Text></InlineStack>
+            </Box>
+          )}
+
           <Box padding="400" borderBlockStartWidth="100" borderColor="border">
-            <InlineStack align="center">
+            <InlineStack align="center" gap="300" blockAlign="center">
               <Pagination
                 hasPrevious={page > 1}
-                onPrevious={onPrev}
-                hasNext={stats !== null && stats.length === limit}
-                onNext={onNext}
+                onPrevious={() => loadLog(page - 1, applied)}
+                hasNext={page < totalPages}
+                onNext={() => loadLog(page + 1, applied)}
               />
+              <Text as="span" tone="subdued">Page {page} of {totalPages}</Text>
             </InlineStack>
           </Box>
         </Card>

@@ -17,7 +17,7 @@
           "_id": { "type": "string" },
           "action": {
             "type": "string",
-            "enum": ["USER_CREATED", "USER_DELETED", "USER_RESTORED"],
+            "enum": ["USER_CREATED", "USER_DELETED", "USER_RESTORED", "DRAFT_ORDER_CREATED", "DRAFT_ORDER_UPDATED", "DRAFT_ORDER_DELETED", "DRAFT_ORDER_COMPLETED", "DRAFT_ORDER_INVOICE_SENT", "ACTIVITY_EXPORTED"],
             "description": "Type of audit event"
           },
           "actor": { "type": "string", "description": "User ID who performed the action" },
@@ -29,7 +29,7 @@
             "properties": {
               "email": { "type": "string", "format": "email" },
               "name": { "type": "string" },
-              "role": { "type": "string", "enum": ["super_admin", "refund_agent", "platform_admin"] },
+              "role": { "type": "string", "enum": ["global_admin", "brand_admin", "brand_user", "brand_viewer", "platform_admin", "super_admin", "user_admin", "refund_agent"] },
               "phone": { "type": "string" },
               "reason": { "type": "string", "description": "Optional free-text reason (e.g., self_delete)" }
             }
@@ -57,13 +57,13 @@
       "get": {
         "tags": ["UserAudit"],
         "summary": "List user audit logs (admins)",
-        "description": "Tenant-scoped results. platform_admin must provide x-tenant-id header. super_admin is restricted to their assigned tenant.",
+        "description": "Tenant-scoped results. global_admin, platform_admin and user_admin must provide x-tenant-id. brand_admin, brand_user and legacy super_admin are restricted to their own store.",
         "parameters": [
           { "name": "x-tenant-id", "in": "header", "schema": { "type": "string" }, "required": false, "description": "Required for platform_admin and user_admin; ignored for super_admin (bound to assigned tenant)." },
           { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
           { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } },
           { "name": "sort", "in": "query", "schema": { "type": "string", "default": "-createdAt" } },
-          { "name": "action", "in": "query", "schema": { "type": "string", "enum": ["USER_CREATED", "USER_DELETED", "USER_RESTORED"] } },
+          { "name": "action", "in": "query", "schema": { "type": "string", "enum": ["USER_CREATED", "USER_DELETED", "USER_RESTORED", "DRAFT_ORDER_CREATED", "DRAFT_ORDER_UPDATED", "DRAFT_ORDER_DELETED", "DRAFT_ORDER_COMPLETED", "DRAFT_ORDER_INVOICE_SENT", "ACTIVITY_EXPORTED"] } },
           { "name": "actor", "in": "query", "schema": { "type": "string" } },
           { "name": "targetUser", "in": "query", "schema": { "type": "string" } },
           { "name": "tenant", "in": "query", "schema": { "type": "string" } },

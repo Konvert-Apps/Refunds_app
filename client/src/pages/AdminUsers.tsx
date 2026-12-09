@@ -4,13 +4,14 @@ import { CustomSelect } from '../components/CustomSelect';
 import { EditIcon, DeleteIcon, PersonIcon } from '@shopify/polaris-icons';
 import api from '../apiClient';
 import { useAuth } from '../auth/AuthContext';
+import { isLegacyRole, roleLabel } from '../auth/roles';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 
-type Role = 'refund_agent' | 'platform_admin' | 'super_admin' | 'user_admin';
+type Role = string;
 type Tenant = { _id: string; name: string; shopDomain?: string };
 
 export default function AdminUsers() {
-  const { user } = useAuth();
+  const { user, can, isStoreLocked } = useAuth();
   const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -26,7 +27,7 @@ export default function AdminUsers() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [role, setRole] = useState<Role>('refund_agent');
+  const [role, setRole] = useState<Role>('brand_viewer');
   const [storeId, setStoreId] = useState('');
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
@@ -40,8 +41,11 @@ export default function AdminUsers() {
   const suppressNextUserSearch = useRef(false);
   
   const roleOfCurrent = String((user as any)?.role || '').toLowerCase();
-  const canManage = user && (user as any).role && ['platform_admin', 'super_admin', 'user_admin'].includes(roleOfCurrent);
-  const isSuperAdmin = roleOfCurrent === 'super_admin';
+  const canManage = can('manageUsers');
+  // Store-locked actors (brand_admin, legacy super_admin) only ever work inside their own store.
+  const isSuperAdmin = isStoreLocked;
+  // Same rule the server enforces: only a global admin creates admins; brand admins create brand users/viewers.
+  const canAssignAdmins = roleOfCurrent === 'global_admin' || roleOfCurrent === 'platform_admin';
   const currentUserId = (user as any)?._id || '';
   const loadUsers = async (filters = {
     search: userSearch.trim(),
@@ -84,7 +88,7 @@ export default function AdminUsers() {
     }
   }, [canManage, isSuperAdmin]);
 
-  useEffect(() => { if (role === 'platform_admin') setStoreId(''); }, [role]);
+  useEffect(() => { if (role === 'global_admin') setStoreId(''); }, [role]);
 
   useEffect(() => {
     if (!canManage) return;
@@ -115,18 +119,18 @@ export default function AdminUsers() {
     setMsg(null);
     if (!canManage) { setMsg({ type: 'error', text: 'Permission denied.' }); return; }
     if (!name || !email || !password || !passwordConfirm) { setMsg({ type: 'error', text: 'All starred fields inclusive password confirm required.' }); return; }
-    if (role !== 'platform_admin' && roleOfCurrent !== 'super_admin' && !storeId) { setMsg({ type: 'error', text: 'Tenant is required for this role.' }); return; }
+    if (role !== 'global_admin' && !isStoreLocked && !storeId) { setMsg({ type: 'error', text: 'Tenant is required for this role.' }); return; }
     if (password !== passwordConfirm) { setMsg({ type: 'error', text: 'Passwords do not match.' }); return; }
     
     setSubmitting(true);
     try {
       const payload: any = { name, email, phone, role, password, passwordConfirm };
-      if (role !== 'platform_admin') payload.storeId = roleOfCurrent === 'super_admin' ? String((user as any)?.storeId || '') : storeId;
+      if (role !== 'global_admin') payload.storeId = isStoreLocked ? String((user as any)?.storeId?._id || (user as any)?.storeId || '') : storeId;
       
       const res = await api.post('/users', payload);
       if (res.status === 201 || res.status === 200) {
         setMsg({ type: 'success', text: `User ${name} ${res.status === 200 ? 'restored' : 'created'}.` });
-        setName(''); setEmail(''); setPhone(''); setStoreId(''); setPassword(''); setPasswordConfirm(''); setRole('refund_agent');
+        setName(''); setEmail(''); setPhone(''); setStoreId(''); setPassword(''); setPasswordConfirm(''); setRole('brand_viewer');
         loadUsers(); loadAudits();
       }
     } catch (e: any) { setMsg({ type: 'error', text: e?.response?.data?.message || 'Failed to create user' }); } finally { setSubmitting(false); }
@@ -148,18 +152,27 @@ export default function AdminUsers() {
   };
 
   const roleOptions = [
-    { label: 'Refund Agent', value: 'refund_agent' },
-    { label: 'Platform Admin', value: 'platform_admin', disabled: roleOfCurrent === 'super_admin' },
-    { label: 'Super Admin', value: 'super_admin' }
+    ...(canAssignAdmins
+      ? [
+          { label: 'Global Admin', value: 'global_admin' },
+          { label: 'Brand Admin', value: 'brand_admin' },
+        ]
+      : []),
+    { label: 'Brand User', value: 'brand_user' },
+    { label: 'Brand Viewer', value: 'brand_viewer' },
   ];
 
   const tenantOptions = tenants.map((t) => ({ label: t.name, value: t._id }));
   const userRoleFilterOptions = [
     { label: 'All roles', value: '' },
-    { label: 'Refund Agent', value: 'refund_agent' },
-    { label: 'Platform Admin', value: 'platform_admin' },
-    { label: 'Super Admin', value: 'super_admin' },
-    { label: 'User Admin', value: 'user_admin' }
+    { label: 'Global Admin', value: 'global_admin' },
+    { label: 'Brand Admin', value: 'brand_admin' },
+    { label: 'Brand User', value: 'brand_user' },
+    { label: 'Brand Viewer', value: 'brand_viewer' },
+    { label: 'Platform Admin (legacy)', value: 'platform_admin' },
+    { label: 'Super Admin (legacy)', value: 'super_admin' },
+    { label: 'User Admin (legacy)', value: 'user_admin' },
+    { label: 'Refund Agent (legacy)', value: 'refund_agent' },
   ];
   const userStatusFilterOptions = [
     { label: 'Active users', value: 'active' },
@@ -203,7 +216,7 @@ export default function AdminUsers() {
                     onChange={(v) => setRole(v as Role)}
                   />
 
-                  {role !== 'platform_admin' && roleOfCurrent !== 'super_admin' && (
+                  {role !== 'global_admin' && !isStoreLocked && (
                     <CustomSelect
                       label="Shop *"
                       options={[{ label: 'Select shop assigned to user', value: '' }, ...tenantOptions]}
@@ -294,11 +307,14 @@ export default function AdminUsers() {
 
                         {/* Role and Store */}
                         <div>
-                          <Text as="p" variant="bodyMd" tone="subdued">
-                            {String(u.role || '').split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ')}
-                          </Text>
+                          <InlineStack gap="100" blockAlign="center">
+                            <Text as="p" variant="bodyMd" tone="subdued">
+                              {roleLabel(u.role).replace(' (legacy)', '')}
+                            </Text>
+                            {isLegacyRole(u.role) && <Badge tone="attention">Legacy</Badge>}
+                          </InlineStack>
                           <Text as="p" variant="bodySm" tone="subdued">
-                            {u.storeId?.name || 'No Store Assigned'}
+                            {u.storeId?.name || (u.role === 'global_admin' || u.role === 'platform_admin' ? 'All stores' : 'No Store Assigned')}
                           </Text>
                         </div>
                         
@@ -321,7 +337,7 @@ export default function AdminUsers() {
           {/* Audit Logs */}
           <Card padding="0">
             <Box padding="400" borderBlockEndWidth="100" borderColor="border">
-              <Text as="h3" variant="headingMd">User Audit Logs</Text>
+              <Text as="h3" variant="headingMd">Audit Logs</Text>
               <Text as="p" tone="subdued">Page {auditPage} of {Math.max(1, Math.ceil(auditTotal / auditLimit))}</Text>
             </Box>
 
@@ -329,7 +345,7 @@ export default function AdminUsers() {
                resourceName={{ singular: 'audit', plural: 'audits' }}
                itemCount={audits.length}
                headings={[
-                 { title: 'User' },
+                 { title: 'Subject' },
                  { title: 'Action' },
                  { title: 'Shop' },
                  { title: 'Date' },
@@ -341,11 +357,17 @@ export default function AdminUsers() {
               {audits.map((a: any, idx: number) => (
                 <IndexTable.Row id={a._id} key={a._id} position={idx}>
                   <IndexTable.Cell>
-                    <Text as="span" fontWeight="semibold">{a.targetUser?.name || 'User'}</Text>
+                    <Text as="span" fontWeight="semibold">
+                      {String(a.action).startsWith('DRAFT_ORDER_')
+                        ? (a.meta?.draftOrderName || (a.meta?.draftOrderId ? `Draft ${a.meta.draftOrderId}` : 'Draft order'))
+                        : a.action === 'ACTIVITY_EXPORTED'
+                          ? `Activity CSV (${a.meta?.rowCount ?? 0} rows)`
+                          : (a.targetUser?.name || 'User')}
+                    </Text>
                   </IndexTable.Cell>
                   <IndexTable.Cell>
-                    <Badge tone={a.action === 'USER_CREATED' ? 'success' : a.action === 'USER_DELETED' ? 'critical' : 'attention'}>
-                      {a.action.replace('USER_', '')}
+                    <Badge tone={/CREATED$/.test(a.action) ? 'success' : /DELETED$/.test(a.action) ? 'critical' : 'attention'}>
+                      {String(a.action).replace('USER_', '').replace('DRAFT_ORDER_', 'DRAFT ').replace(/_/g, ' ')}
                     </Badge>
                   </IndexTable.Cell>
                   <IndexTable.Cell>{a.tenant?.name || '—'}</IndexTable.Cell>

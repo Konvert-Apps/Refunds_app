@@ -7,6 +7,7 @@ const catchAsync = require('./../utils/catchAsync');
 const AppError = require('./../utils/appError');
 const Email = require('./../utils/email');
 const redis = require('../utils/redisClient');
+const { can, permissionsFor } = require('../utils/roles');
 
 // New JWT helpers (you said these exist in ../utils/jwt)
 const {
@@ -64,32 +65,16 @@ const createSendToken = (user, statusCode, req, res, tokens) => {
   setAuthCookies(req, res, { accessToken, refreshToken });
 
   user.password = undefined;
+  const plainUser = typeof user.toJSON === 'function' ? user.toJSON() : user;
   res.status(statusCode).json({
     status: 'success',
     token: accessToken, // keeps old API shape if your FE expects it
-    data: { user },
+    data: { user: { ...plainUser, permissions: permissionsFor(user.role) } },
   });
 };
 
-// ---------------- SIGNUP ----------------
-exports.signup = catchAsync(async (req, res, next) => {
-  const newUser = await User.create({
-    name:     req.body.name,
-    email:    req.body.email,
-    phone:    req.body.phone,
-    storeId:  req.body.storeId,
-    password: req.body.password,
-    passwordConfirm: req.body.passwordConfirm,
-    role:     req.body.role,
-  });
-
-  // Optional welcome email
-  const url = `${req.protocol}://${req.get('host')}/me`;
-  await new Email(newUser, url).sendWelcome();
-
-  const tokens = await issueTokenPair(newUser._id);
-  createSendToken(newUser, 201, req, res, tokens);
-});
+// NOTE: there is intentionally no public signup. Accounts are created by an
+// authorised admin through POST /api/v1/users (see userController.createUser).
 
 // ---------------- LOGIN ----------------
 exports.login = catchAsync(async (req, res, next) => {
@@ -195,6 +180,16 @@ exports.restrictTo = (...roles) => {
   return (req, res, next) => {
     // Your users use `role` (singular). Keep as-is.
     if (!roles.includes(req.user.role)) {
+      return next(new AppError('You do not have permission to perform this action', 403));
+    }
+    next();
+  };
+};
+
+// Capability-based check; the role -> capability table lives in utils/roles.js.
+exports.requireCapability = (capability) => {
+  return (req, res, next) => {
+    if (!can(req.user?.role, capability)) {
       return next(new AppError('You do not have permission to perform this action', 403));
     }
     next();

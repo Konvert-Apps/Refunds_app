@@ -5,6 +5,15 @@ const catchAsync = require('./../utils/catchAsync');
 const factory = require('./handlerFactory');
 const { logUserAudit } = require('../utils/logUserAudit');
 const APIFeatures = require('../utils/apiFeatures');
+const {
+  ALL_ROLES,
+  permissionsFor,
+  isStoreLocked,
+  isStoreless,
+  isLegacyRole,
+  assignableRolesFor,
+  canManageTarget,
+} = require('../utils/roles');
 
 const filterObj = (obj, ...allowedFields) => {
   const newObj = {};
@@ -20,6 +29,41 @@ exports.getMe = (req, res, next) => {
   req.params.id = req.user.id;
   next();
 };
+
+// GET /users/me: the signed-in user plus what their role may do, so the UI
+// never has to re-implement the role table.
+exports.me = (req, res) => {
+  const plain = typeof req.user.toJSON === 'function' ? req.user.toJSON() : req.user;
+  res.status(200).json({
+    status: 'success',
+    data: { data: { ...plain, permissions: permissionsFor(req.user.role) } },
+  });
+};
+
+// ---------- role / store guards shared by the handlers below ----------
+const idOf = (value) => String(value?._id || value || '');
+
+// Store the actor is locked to, or null for roles that can see every store.
+const actorStoreId = (actor) => (isStoreLocked(actor?.role) ? idOf(actor.storeId || actor.tenantId) : null);
+
+// Loads a user the actor is allowed to touch, or returns an AppError.
+async function loadManagedUser(actor, id, select) {
+  if (!mongoose.Types.ObjectId.isValid(String(id))) return { error: new AppError('No user found with that ID', 404) };
+  const target = await User.findById(id, null, { includeInactive: true }).select(select || '');
+  if (!target) return { error: new AppError('No user found with that ID', 404) };
+
+  const lockedTo = actorStoreId(actor);
+  if (lockedTo !== null) {
+    // 404, not 403: do not confirm that users of other stores exist.
+    if (!lockedTo || idOf(target.storeId) !== lockedTo) {
+      return { error: new AppError('No user found with that ID', 404) };
+    }
+  }
+  if (!canManageTarget(actor.role, target.role)) {
+    return { error: new AppError('You do not have permission to manage this user', 403) };
+  }
+  return { target };
+}
 
 exports.updateMe = catchAsync(async (req, res, next) => {
   //1) Create error if user posts password data
@@ -75,28 +119,32 @@ exports.createUser = catchAsync(async (req, res, next) => {
     return next(new AppError('name, email, password, passwordConfirm are required', 400));
   }
 
-  const targetRole = role || 'refund_agent';
+  const requester = req.user;
+  const targetRole = role || 'brand_viewer';
 
-  // --- Super admin restrictions: cannot create platform_admin and is tenant-bound
-  const requesterRole = req.user?.role;
-  const requesterTenantId = req.user?.storeId || req.user?.tenantId || null;
-
-  if (requesterRole === 'super_admin') {
-    if (targetRole === 'platform_admin') {
-      return next(new AppError('super_admin cannot create platform_admin users', 403));
-    }
-    if (!requesterTenantId) {
-      return next(new AppError('Your account is not assigned to a tenant', 403));
-    }
+  // Only the current roles can be given out, and only those this actor may create.
+  if (!assignableRolesFor(requester?.role).includes(targetRole)) {
+    return next(
+      new AppError(
+        isLegacyRole(targetRole)
+          ? `The role "${targetRole}" is deprecated and can no longer be assigned`
+          : `You are not allowed to create users with the role "${targetRole}"`,
+        403
+      )
+    );
   }
 
-  // For non-platform_admin users, ensure tenant (storeId) is set correctly
-  if (targetRole !== 'platform_admin') {
-    const tenantForUser = requesterRole === 'super_admin' ? requesterTenantId : storeId;
+  // Store-locked actors can only create users inside their own store.
+  const lockedTo = actorStoreId(requester);
+  if (isStoreLocked(requester?.role) && !lockedTo) {
+    return next(new AppError('Your account is not assigned to a tenant', 403));
+  }
+  if (!isStoreless(targetRole)) {
+    const tenantForUser = lockedTo || storeId;
     if (!tenantForUser) {
-      return next(new AppError('storeId is required for non-platform_admin users', 400));
+      return next(new AppError('storeId is required for this role', 400));
     }
-    req.body.storeId = tenantForUser; // force tenant for super_admin
+    req.body.storeId = tenantForUser; // forced to the actor's own store when locked
   }
 
   // ---------- RESURRECT (undelete) if a soft-deleted user with same email exists ----------
@@ -110,13 +158,17 @@ exports.createUser = catchAsync(async (req, res, next) => {
   }
 
   if (existing && existing.isActive === false) {
+    // A store-locked actor must not take over an account that belongs elsewhere.
+    if (lockedTo && existing.storeId && idOf(existing.storeId) !== lockedTo) {
+      return next(new AppError('Email already in use', 400));
+    }
     // "Undelete" the user: reactivate and refresh credentials/fields
     existing.name = name ?? existing.name;
     existing.phone = phone ?? existing.phone;
     existing.role = targetRole ?? existing.role;
 
-    // only set storeId for non-platform_admin; keep undefined for platform_admin
-    if (targetRole === 'platform_admin') {
+    // storeless roles keep no storeId
+    if (isStoreless(targetRole)) {
       existing.storeId = undefined;
     } else {
       existing.storeId = req.body.storeId || existing.storeId;
@@ -152,7 +204,7 @@ exports.createUser = catchAsync(async (req, res, next) => {
     name,
     email,
     phone,
-    storeId: targetRole === 'platform_admin' ? undefined : req.body.storeId,
+    storeId: isStoreless(targetRole) ? undefined : req.body.storeId,
     role: targetRole,
     password,
     passwordConfirm,
@@ -173,11 +225,22 @@ exports.createUser = catchAsync(async (req, res, next) => {
   });
 });
 
-exports.getUser = factory.getOne(User);
+// GET /users/me goes through here too (getMe sets params.id), so it only
+// enforces scoping when someone else's id is requested.
+exports.getUser = catchAsync(async (req, res, next) => {
+  const isSelf = String(req.params.id) === String(req.user?._id);
+  if (!isSelf) {
+    const { error } = await loadManagedUser(req.user, req.params.id);
+    if (error) return next(error);
+  }
+  const doc = await User.findById(req.params.id);
+  if (!doc) return next(new AppError('No user found with that ID', 404));
+  res.json({ status: 'success', data: { data: doc } });
+});
 
 // List users with role-based scoping:
-// - super_admin: scoped to their assigned tenant (storeId)
-// - platform_admin, user_admin: unscoped (can see all)
+// - store-locked roles (brand_*, legacy super_admin): scoped to their own storeId
+// - global_admin, platform_admin, user_admin: unscoped (can see all)
 exports.getAllUsers = catchAsync(async (req, res, next) => {
   const role = req.user?.role;
   let match = {};
@@ -185,7 +248,7 @@ exports.getAllUsers = catchAsync(async (req, res, next) => {
   const requestedRole = String(req.query?.role || '').toLowerCase();
   const requestedStoreId = String(req.query?.storeId || '');
   const search = String(req.query?.search || '').trim();
-  if (role === 'super_admin') {
+  if (isStoreLocked(role)) {
     const tenantId = req.user?.storeId || req.user?.tenantId || null;
     if (!tenantId) {
       return next(new AppError('Your account is not assigned to a tenant', 403));
@@ -209,7 +272,7 @@ exports.getAllUsers = catchAsync(async (req, res, next) => {
   } else if (status === 'active') {
     pipeline.push({ $match: { $or: [ { isActive: { $exists: false } }, { isActive: { $ne: false } } ] } });
   }
-  if (['refund_agent', 'platform_admin', 'super_admin', 'user_admin'].includes(requestedRole)) {
+  if (ALL_ROLES.includes(requestedRole)) {
     pipeline.push({ $match: { role: requestedRole } });
   }
   if (requestedStoreId) {
@@ -248,10 +311,30 @@ exports.getAllUsers = catchAsync(async (req, res, next) => {
 // Custom update to allow reactivating soft-deleted users and log audit entries
 exports.updateUser = catchAsync(async (req, res, next) => {
   const id = req.params.id;
-  // Fetch including inactive so we can reactivate
-  const existing = await User.findById(id, null, { includeInactive: true });
-  if (!existing) {
-    return next(new AppError('No user found with that ID', 404));
+  // Fetch including inactive so we can reactivate; refuses other stores' users
+  const { target: existing, error } = await loadManagedUser(req.user, id);
+  if (error) return next(error);
+
+  const requester = req.user;
+  const isSelf = String(existing._id) === String(requester._id);
+
+  // Role changes: only to a role this actor may assign, never on yourself.
+  if (Object.prototype.hasOwnProperty.call(req.body, 'role') && req.body.role !== existing.role) {
+    if (isSelf) return next(new AppError('You cannot change your own role', 403));
+    if (!assignableRolesFor(requester.role).includes(req.body.role)) {
+      return next(new AppError(`You are not allowed to assign the role "${req.body.role}"`, 403));
+    }
+  }
+  // Store-locked actors cannot move users to another store.
+  if (
+    Object.prototype.hasOwnProperty.call(req.body, 'storeId') &&
+    actorStoreId(requester) !== null &&
+    idOf(req.body.storeId) !== idOf(existing.storeId)
+  ) {
+    return next(new AppError('You cannot move users to another store', 403));
+  }
+  if (isSelf && req.body.isActive === false) {
+    return next(new AppError('You cannot deactivate your own account here', 403));
   }
 
   const wasActive = existing.isActive !== false; // treat undefined as active
@@ -263,6 +346,8 @@ exports.updateUser = catchAsync(async (req, res, next) => {
       existing[key] = req.body[key];
     }
   }
+  // Storeless roles carry no store.
+  if (isStoreless(existing.role)) existing.storeId = undefined;
 
   // Prevent password updates here
   if (req.body.password || req.body.passwordConfirm) {
@@ -295,9 +380,16 @@ exports.deleteUser = async (req, res, next) => {
     const permanent = String(req.query?.permanent || '').toLowerCase() === 'true';
     const requesterRole = req.user?.role;
 
+    // Refuses other stores' users and roles this actor may not manage
+    const { error: scopeError } = await loadManagedUser(req.user, req.params.id);
+    if (scopeError) return next(scopeError);
+    if (String(req.params.id) === String(req.user._id)) {
+      return next(new AppError('You cannot delete your own account here', 403));
+    }
+
     if (permanent) {
-      if (requesterRole !== 'platform_admin') {
-        return next(new AppError('Only platform_admin can permanently delete users', 403));
+      if (!['global_admin', 'platform_admin'].includes(requesterRole)) {
+        return next(new AppError('Only a global admin can permanently delete users', 403));
       }
       const target = await User.findById(req.params.id, null, { includeInactive: true }).select('isActive role storeId');
       if (!target) return next(new AppError('No user found with that ID', 404));

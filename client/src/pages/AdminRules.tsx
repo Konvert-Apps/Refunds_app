@@ -19,10 +19,9 @@ type Rules = {
 };
 
 export default function AdminRules() {
-  const { selectedTenantId, user } = useAuth();
-  const roles = (user?.role ? [user.role] : (user as any)?.roles) || [];
-  const normalized = roles.map((r: string) => r?.toLowerCase?.());
-  const isSuperAdmin = normalized.includes('super_admin');
+  const { selectedTenantId, isStoreLocked } = useAuth();
+  // Store-locked roles always edit their own store's rules; others pick a store first.
+  const isSuperAdmin = isStoreLocked;
   const [draft, setDraft] = useState<Rules>({});
   const [allowText, setAllowText] = useState<string>("");
   const [publishing, setPublishing] = useState(false);

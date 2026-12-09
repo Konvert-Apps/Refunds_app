@@ -7,14 +7,19 @@ const router = express.Router();
 
 // secure all endpoints
 const secure = [authController.protect, tenantMiddleware];
-const adminsOnly = authController.restrictTo('platform_admin', 'super_admin');
+const adminsOnly = authController.requireCapability('viewActivity');
 
 // Common middlewares to scope and interpret filters
 const filters = [statsController.scopeToTenant, statsController.setDateFilters];
 
 // GET /api/v1/refund-stats -> list all with filters
 router.get('/', secure, adminsOnly, filters, statsController.getAllRefundStats);
-router.delete('/', secure, authController.restrictTo('platform_admin'), filters, statsController.deleteRefundStats);
+router.delete('/', secure, authController.requireCapability('maintenance'), filters, statsController.deleteRefundStats);
+
+// One row per refund (search/date/agent filters) + CSV export of the same filter set.
+// Registered before '/:id' so "log" is not treated as an id.
+router.get('/log', secure, adminsOnly, statsController.listRefundLog);
+router.get('/log/export', secure, adminsOnly, statsController.exportRefundLog);
 
 // GET /api/v1/refund-stats/user/:userId -> list all for a specific user
 router.get('/user/:userId', secure, adminsOnly, filters, statsController.setUserFilter, statsController.getAllRefundStats);

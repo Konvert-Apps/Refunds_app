@@ -85,9 +85,15 @@ export default function UserMenu() {
   
   // Mapping roles to Names and Icons
   const roleConfig: Record<string, { label: string; icon: any; color: string }> = {
+    global_admin: { label: 'Global Admin', icon: ShieldCheckMarkIcon, color: '#9c6ade' },
+    brand_admin: { label: 'Brand Admin', icon: PersonFilledIcon, color: '#008060' },
+    brand_user: { label: 'Brand User', icon: PersonIcon, color: '#458fff' },
+    brand_viewer: { label: 'Brand Viewer', icon: ProfileIcon, color: '#6d7175' },
+    // Deprecated roles: existing users keep them
     platform_admin: { label: 'Platform Admin', icon: ShieldCheckMarkIcon, color: '#9c6ade' },
     super_admin: { label: 'Super Admin', icon: PersonFilledIcon, color: '#008060' },
     user_admin: { label: 'User Admin', icon: PersonIcon, color: '#458fff' },
+    refund_agent: { label: 'Refund Agent', icon: ProfileIcon, color: '#6d7175' },
     agent: { label: 'Agent', icon: ProfileIcon, color: '#6d7175' }
   };
 

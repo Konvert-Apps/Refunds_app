@@ -20,6 +20,8 @@ const AttemptSchema = new Schema({
   actor:      { type: Types.ObjectId, ref: "User", default: null },
   // Context thumbnails for forensics (tiny!)
   orderId:    { type: String, default: null },
+  orderName:  { type: String, default: null },      // human order name, e.g. "BBB2713991"
+  customerName: { type: String, default: null },    // Shopify customer name at refund time
   amount:     { type: Number, default: null },
   partial:    { type: Boolean, default: false },
   ruleSetId:  { type: String, default: null },

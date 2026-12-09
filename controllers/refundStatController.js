@@ -118,8 +118,6 @@ exports.getAllRefundStats = catchAsync(async (req, res, next) => {
     { $unwind: { path: '$tenant', preserveNullAndEmptyArrays: true } }
   );
 
-  console.log('Pipeline:', JSON.stringify(pipeline, null, 2));
-
   const totalPipeline = [
     ...(Object.keys(match).length ? [{ $match: match }] : []),
     ...(phone && String(phone).trim() ? (() => {
@@ -151,6 +149,62 @@ exports.getAllRefundStats = catchAsync(async (req, res, next) => {
     total,
     data: { data: items }
   });
+});
+
+// ---- One-row-per-refund activity log (list + CSV export share the same filters) ----
+const refundLog = require('../services/refundLogService');
+const { logUserAudit } = require('../utils/logUserAudit');
+
+function logFiltersFrom(req) {
+  const { q, from, to, user } = req.query || {};
+  return {
+    q: typeof q === 'string' ? q : '',
+    from: typeof from === 'string' ? from : '',
+    to: typeof to === 'string' ? to : '',
+    user: typeof user === 'string' ? user : '',
+  };
+}
+
+// GET /api/v1/refund-stats/log
+// Tenant comes only from the middleware-resolved tenant (never the client query).
+exports.listRefundLog = catchAsync(async (req, res) => {
+  const { page, limit } = req.query || {};
+  const out = await refundLog.listLog({
+    tenantId: req.tenant?._id || null,
+    filters: logFiltersFrom(req),
+    page,
+    limit,
+  });
+  res.status(200).json({ status: 'success', ...out });
+});
+
+// GET /api/v1/refund-stats/log/export -> text/csv of every row matching the filters (capped)
+exports.exportRefundLog = catchAsync(async (req, res) => {
+  const filters = logFiltersFrom(req);
+  const { rows, truncated } = await refundLog.exportLog({
+    tenantId: req.tenant?._id || null,
+    filters,
+  });
+
+  const summary = Object.entries(filters)
+    .filter(([, v]) => v)
+    .map(([k, v]) => `${k}=${String(v).slice(0, 60)}`)
+    .join('; ');
+  await logUserAudit({
+    action: 'ACTIVITY_EXPORTED',
+    actorId: req.user?._id,
+    tenantId: req.tenant?._id || null,
+    req,
+    meta: { detail: summary || 'no filters', rowCount: rows.length },
+  });
+
+  const day = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="activity-logs-${day}.csv"`);
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, X-Export-Truncated, X-Export-Rows');
+  res.setHeader('X-Export-Rows', String(rows.length));
+  if (truncated) res.setHeader('X-Export-Truncated', 'true');
+  res.status(200).send(refundLog.toCsv(rows));
 });
 
 // Keep single-get via factory (populate not critical here)

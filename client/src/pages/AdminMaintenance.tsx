@@ -5,9 +5,8 @@ import { useAuth } from '../auth/AuthContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 
 export default function AdminMaintenance() {
-  const { user } = useAuth();
-  const role = (user?.role || '').toLowerCase();
-  const isPlatformAdmin = role === 'platform_admin';
+  const { can } = useAuth();
+  const isPlatformAdmin = can('maintenance');
 
   const [from, setFrom] = useState<string>('');
   const [to, setTo] = useState<string>('');
@@ -19,7 +18,7 @@ export default function AdminMaintenance() {
 
   useEffect(() => {
     if (!isPlatformAdmin) {
-      setMsg({ type: 'warning', text: 'Only platform admins can access maintenance tools.' });
+      setMsg({ type: 'warning', text: 'Only global admins can access maintenance tools.' });
     }
   }, [isPlatformAdmin]);
 

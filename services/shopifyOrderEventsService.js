@@ -1,4 +1,4 @@
-const axios = require("axios");
+const { shopifyGraphql } = require("./shopifyGraphql");
 const { convert } = require("html-to-text");
 
 // Shopify serves requests for unsupported API versions with the oldest supported
@@ -386,8 +386,6 @@ function normalizeOrderDetail(payload) {
  */
 async function postGraphql(options) {
   const { tenant, orderId, query, variables } = options;
-  const httpClient = options.httpClient || axios;
-
   if (!tenant?.shopDomain || !tenant?.accessToken) {
     return { ok: false, status: "unavailable", error: "Tenant is missing Shopify credentials." };
   }
@@ -395,47 +393,7 @@ async function postGraphql(options) {
     return { ok: false, status: "unavailable", error: "orderId is required." };
   }
 
-  const url = `https://${tenant.shopDomain}.myshopify.com/admin/api/${resolveApiVersion(
-    tenant
-  )}/graphql.json`;
-
-  try {
-    const response = await httpClient.post(
-      url,
-      { query, variables },
-      {
-        headers: {
-          "X-Shopify-Access-Token": tenant.accessToken,
-          "Content-Type": "application/json",
-        },
-        timeout: 15000,
-      }
-    );
-    return { ok: true, data: response?.data };
-  } catch (err) {
-    const httpStatus = err?.response?.status || null;
-    if (httpStatus === 401 || httpStatus === 403) {
-      // Keep Shopify's own explanation (e.g. an IP allowlist block) so callers
-      // can tell it apart from a missing scope.
-      const body = err?.response?.data?.errors;
-      const reason = Array.isArray(body)
-        ? body.map((e) => e?.message || String(e)).join("; ")
-        : typeof body === "string"
-          ? body
-          : null;
-      return {
-        ok: false,
-        status: "forbidden",
-        error: reason || "Shopify denied access to this order.",
-      };
-    }
-    return {
-      ok: false,
-      status: "unavailable",
-      error: err?.message || "Failed to reach Shopify.",
-      details: err?.response?.data?.errors || null,
-    };
-  }
+  return shopifyGraphql({ tenant, query, variables, httpClient: options.httpClient });
 }
 
 /**
@@ -565,6 +523,8 @@ async function getOrderDetail(options = {}) {
 }
 
 module.exports = {
+  EVENT_NODE_FIELDS,
+  normalizeEvent,
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
   MAX_LINE_ITEMS,

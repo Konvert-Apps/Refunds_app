@@ -1,5 +1,6 @@
 const axios = require("axios");
 const PendingRefund = require("../models/pendingRefundModel");
+const { can } = require("../utils/roles");
 const RefundStat=require("../models/refundStatModel");
 const redis = require("../utils/redisClient");
 require("@shopify/shopify-api/adapters/node");
@@ -19,6 +20,14 @@ const normalizeNote = (raw) => {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   return trimmed.slice(0, MAX_NOTE_LENGTH);
+};
+
+// 🔹 Utility: Customer display name from a Shopify REST order (for the activity log)
+const customerNameOf = (order) => {
+  const c = order?.customer || {};
+  const full = [c.first_name, c.last_name].filter(Boolean).join(" ").trim();
+  const name = full || order?.shipping_address?.name || order?.billing_address?.name || "";
+  return String(name).trim().slice(0, 200) || null;
 };
 
 // 🔹 Utility: Parse Shopify link headers for pagination
@@ -628,6 +637,8 @@ exports.refundOrderByPhone = async (req, res) => {
                   actor: req.user._id,
                   note: note || null,
                   orderId: String(targetOrder.id),
+                  orderName: targetOrder.name ? String(targetOrder.name) : null,
+                  customerName: customerNameOf(targetOrder),
                   amount: amountNum,
                   partial: Array.isArray(lineItems) && lineItems.length > 0,
                   ruleSetId: res.locals?.ruleDecision?.ruleSetId || req.ruleContext?.ruleSetId || null,
@@ -661,7 +672,7 @@ exports.approvePendingRefund = async (req, res) => {
     const pending = await PendingRefund.findOne({
       _id: pendingId,
       tenant: tenant._id,
-      status: 'pending'
+      status: 'PENDING'
     });
     if (!pending) {
       return res.status(404).json({ error: 'Pending refund not found or not pending' });
@@ -788,9 +799,9 @@ exports.approvePendingRefund = async (req, res) => {
     }
 
   // --- Mark pending as approved ---
-    pending.status = 'approved';
-    pending.approvedBy = req.user._id;
-    pending.approvedAt = new Date();
+    pending.status = 'APPROVED';
+    pending.resolvedBy = req.user._id;
+    pending.resolvedAt = new Date();
     await pending.save();
 
     // --- Update RefundStat on approved path as well ---
@@ -821,6 +832,8 @@ exports.approvePendingRefund = async (req, res) => {
                   actor: req.user._id,
                   note: note || null,
                   orderId: String(targetOrder.id),
+                  orderName: targetOrder.name ? String(targetOrder.name) : null,
+                  customerName: customerNameOf(targetOrder),
                   amount: Array.isArray(lineItems) && lineItems.length > 0 ? lineItems.reduce((sum, i) => sum + Number(i.amount || 0), 0) : Number(targetOrder.total_price || 0),
                   partial: Array.isArray(lineItems) && lineItems.length > 0,
                 }],
@@ -854,15 +867,15 @@ exports.denyPendingRefund = async (req, res) => {
     const pending = await PendingRefund.findOne({
       _id: pendingId,
       tenant: tenant._id,
-      status: 'pending'
+      status: 'PENDING'
     });
     if (!pending) {
       return res.status(404).json({ error: 'Pending refund not found or not pending' });
     }
 
-    pending.status = 'denied';
-    pending.deniedBy = req.user._id;
-    pending.deniedAt = new Date();
+    pending.status = 'DENIED';
+    pending.resolvedBy = req.user._id;
+    pending.resolvedAt = new Date();
     await pending.save();
 
     return res.status(200).json({
@@ -957,7 +970,7 @@ exports.bulkPreviewRefunds = async (req, res) => {
       const decision = evaluateRefundRules(fakeReq.ruleContext);
       const requiresApproval =
         decision.outcome === "REQUIRE_APPROVAL" &&
-        !((fakeReq.ruleContext.user?.roles || []).includes("super_admin"));
+        !can(fakeReq.ruleContext.user?.role, "approveRefund");
 
       const customerId = fakeReq.ruleContext.order?.customerId;
       if (customerId != null) {

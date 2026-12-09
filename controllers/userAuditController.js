@@ -3,7 +3,7 @@ const catchAsync = require('./../utils/catchAsync');
 
 // Roles that are allowed to see every store, and therefore also the
 // platform-level audit rows that belong to no store at all.
-const CROSS_TENANT_ROLES = new Set(['platform_admin', 'user_admin']);
+const CROSS_TENANT_ROLES = new Set(['global_admin', 'platform_admin', 'user_admin']);
 
 /**
  * Builds the Mongo filter for an audit list request.

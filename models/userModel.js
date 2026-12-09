@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { ALL_ROLES, isStoreless } = require("../utils/roles");
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 
@@ -38,14 +39,16 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ["super_admin", "refund_agent", "platform_admin", "user_admin"],
+      // global_admin / brand_admin / brand_user / brand_viewer are the current roles.
+      // The other four are deprecated: existing users keep them, nobody new gets them.
+      enum: [...ALL_ROLES],
       default: "refund_agent",
     },
     storeId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Tenant",
       required: function () {
-        return this.role !== "platform_admin"; // Platform admins are global
+        return !isStoreless(this.role); // global admins are not tied to a store
       },
     },
     isActive: {

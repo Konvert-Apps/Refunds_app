@@ -10,6 +10,8 @@ import AdminTenants from './pages/AdminTenants';
 import AdminUsers from './pages/AdminUsers';
 import AdminActivity from './pages/AdminActivity';
 import AdminMaintenance from './pages/AdminMaintenance';
+import DraftOrders from './pages/DraftOrders';
+import DraftOrderEditor from './pages/DraftOrderEditor';
 import { Link as RouterLink } from 'react-router-dom';
 import UserMenu from './components/UserMenu';
 import { Box, InlineStack, Text } from '@shopify/polaris';
@@ -75,11 +77,14 @@ function AppContent() {
           <Routes location={location} key={location.pathname}>
             <Route path="/login" element={<PageTransition><Login /></PageTransition>} />
             <Route path="/agent" element={<ProtectedRoute><PageTransition><AgentDashboard /></PageTransition></ProtectedRoute>} />
-            <Route path="/admin/rules" element={<ProtectedRoute><AdminRoute><PageTransition><AdminRules /></PageTransition></AdminRoute></ProtectedRoute>} />
-            <Route path="/admin/tenants" element={<ProtectedRoute><AdminRoute allowedRoles={["platform_admin"]}><PageTransition><AdminTenants /></PageTransition></AdminRoute></ProtectedRoute>} />
-            <Route path="/admin/users" element={<ProtectedRoute><AdminRoute><PageTransition><AdminUsers /></PageTransition></AdminRoute></ProtectedRoute>} />
-            <Route path="/admin/activity" element={<ProtectedRoute><AdminRoute allowedRoles={["platform_admin","super_admin"]}><PageTransition><AdminActivity /></PageTransition></AdminRoute></ProtectedRoute>} />
-            <Route path="/admin/maintenance" element={<ProtectedRoute><AdminRoute allowedRoles={["platform_admin"]}><PageTransition><AdminMaintenance /></PageTransition></AdminRoute></ProtectedRoute>} />
+            <Route path="/admin/rules" element={<ProtectedRoute><AdminRoute requires="manageRules"><PageTransition><AdminRules /></PageTransition></AdminRoute></ProtectedRoute>} />
+            <Route path="/admin/tenants" element={<ProtectedRoute><AdminRoute requires="manageTenants"><PageTransition><AdminTenants /></PageTransition></AdminRoute></ProtectedRoute>} />
+            <Route path="/admin/users" element={<ProtectedRoute><AdminRoute requires="manageUsers"><PageTransition><AdminUsers /></PageTransition></AdminRoute></ProtectedRoute>} />
+            <Route path="/admin/activity" element={<ProtectedRoute><AdminRoute requires="viewActivity"><PageTransition><AdminActivity /></PageTransition></AdminRoute></ProtectedRoute>} />
+            <Route path="/admin/maintenance" element={<ProtectedRoute><AdminRoute requires="maintenance"><PageTransition><AdminMaintenance /></PageTransition></AdminRoute></ProtectedRoute>} />
+            <Route path="/draft-orders" element={<ProtectedRoute><AdminRoute requires="draftOrders"><PageTransition><DraftOrders /></PageTransition></AdminRoute></ProtectedRoute>} />
+            <Route path="/draft-orders/new" element={<ProtectedRoute><AdminRoute requires="draftOrders"><PageTransition><DraftOrderEditor /></PageTransition></AdminRoute></ProtectedRoute>} />
+            <Route path="/draft-orders/:id" element={<ProtectedRoute><AdminRoute requires="draftOrders"><PageTransition><DraftOrderEditor /></PageTransition></AdminRoute></ProtectedRoute>} />
             <Route path="/" element={<Navigate to="/agent" replace />} />
           </Routes>
         </AnimatePresence>
@@ -89,12 +94,10 @@ function AppContent() {
 }
 
 function HeaderRight() {
-  const { user } = useAuth();
-  const roles = (user?.role ? [user.role] : (user as any)?.roles) || [];
-  const isAdmin = roles.map((r: string) => r?.toLowerCase?.()).some((r: string) => ['platform_admin','user_admin'].includes(r));
+  const { user, isMultiTenant } = useAuth();
   return (
     <InlineStack gap="500" align="center" blockAlign="center">
-      {user && isAdmin && (
+      {user && isMultiTenant && (
         <TenantSelector />
       )}
       <UserMenu />
@@ -103,23 +106,19 @@ function HeaderRight() {
 }
 
 function NavLinks() {
-  const { user } = useAuth();
-  const roles = (user?.role ? [user.role] : (user as any)?.roles) || [];
-  const normalizedRoles = roles.map((r: string) => r?.toLowerCase?.());
-  const canSeeTenantsLink = normalizedRoles.includes('platform_admin');
-  const canSeeActivity = normalizedRoles.includes('platform_admin') || normalizedRoles.includes('super_admin');
-  const canSeeMaintenance = normalizedRoles.includes('platform_admin');
+  const { can } = useAuth();
   const { pathname } = useLocation();
 
+  // Each tab shows only when the user's role has the matching capability.
   const items: Array<{ to: string; label: string; show: boolean }> = [
     { to: '/agent', label: 'Agent', show: true },
-    { to: '/admin/rules', label: 'Rules', show: true },
-    { to: '/admin/users', label: 'Users', show: true },
-    { to: '/admin/activity', label: 'Activity', show: canSeeActivity },
+    { to: '/draft-orders', label: 'Draft orders', show: can('draftOrders') },
+    { to: '/admin/rules', label: 'Rules', show: can('manageRules') },
+    { to: '/admin/tenants', label: 'Tenants', show: can('manageTenants') },
+    { to: '/admin/users', label: 'Users', show: can('manageUsers') },
+    { to: '/admin/activity', label: 'Activity', show: can('viewActivity') },
+    { to: '/admin/maintenance', label: 'Maintenance', show: can('maintenance') },
   ];
-  // Add Tenants or Maintenance conditionally
-  if (canSeeTenantsLink) items.splice(2, 0, { to: '/admin/tenants', label: 'Tenants', show: true });
-  if (canSeeMaintenance) items.push({ to: '/admin/maintenance', label: 'Maintenance', show: true });
 
   return (
     <InlineStack gap="600" align="center" blockAlign="stretch" wrap={false}>

@@ -1,0 +1,607 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Refunds API - Draft Orders",
+    "version": "1.0.0",
+    "description": "Create, edit, delete and complete Shopify draft orders for the current store. Requires the draftOrders capability (global_admin, brand_admin, brand_user, and the legacy platform_admin, super_admin, user_admin). Requires the write_draft_orders scope on the store's Shopify app. platform_admin and user_admin must send x-tenant-id for a specific store (ALL is rejected)."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:6001"
+    }
+  ],
+  "tags": [
+    {
+      "name": "DraftOrders",
+      "description": "Draft order management"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "at"
+      }
+    },
+    "schemas": {
+      "DraftLineItemInput": {
+        "type": "object",
+        "required": [
+          "quantity"
+        ],
+        "description": "Either variantId (catalog product) or title + price (custom item).",
+        "properties": {
+          "variantId": {
+            "type": "string",
+            "description": "ProductVariant GID or numeric id"
+          },
+          "title": {
+            "type": "string"
+          },
+          "price": {
+            "type": "string",
+            "example": "499.00"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "taxable": {
+            "type": "boolean"
+          },
+          "requiresShipping": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DraftOrderInput": {
+        "type": "object",
+        "required": [
+          "lineItems"
+        ],
+        "properties": {
+          "lineItems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DraftLineItemInput"
+            }
+          },
+          "customerId": {
+            "type": "string",
+            "description": "Customer GID or numeric id"
+          },
+          "email": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "currencyCode": {
+            "type": "string",
+            "example": "INR"
+          }
+        }
+      },
+      "CompleteInput": {
+        "type": "object",
+        "properties": {
+          "paymentPending": {
+            "type": "boolean",
+            "description": "false = mark as paid, true = payment due later"
+          }
+        }
+      },
+      "InvoiceInput": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "string"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/api/v1/draft-orders": {
+      "get": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "List draft orders",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Create a draft order",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftOrderInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/draft-orders/lookup/products": {
+      "get": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Search products and variants",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/draft-orders/lookup/customers": {
+      "get": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Search customers",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/draft-orders/calculate": {
+      "post": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Calculate subtotal, tax and total without saving",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftOrderInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/draft-orders/{id}": {
+      "get": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Get a draft order",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Numeric Shopify draft order id"
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Replace a draft order's line items, customer, note, tags and currency",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Numeric Shopify draft order id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftOrderInput"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Delete a draft order",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Numeric Shopify draft order id"
+          }
+        ]
+      }
+    },
+    "/api/v1/draft-orders/{id}/complete": {
+      "post": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Complete a draft into an order (mark as paid, or payment due later)",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Numeric Shopify draft order id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/draft-orders/{id}/invoice": {
+      "post": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Email the invoice to the customer",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Numeric Shopify draft order id"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvoiceInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/draft-orders/{id}/timeline": {
+      "get": {
+        "tags": [
+          "DraftOrders"
+        ],
+        "summary": "Read-only timeline events",
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Invalid input, or no specific store selected"
+          },
+          "403": {
+            "description": "Role not allowed, or Shopify refused access (IP allowlist / missing scope)"
+          },
+          "422": {
+            "description": "Shopify validation error (userErrors)"
+          },
+          "502": {
+            "description": "Could not reach Shopify"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Numeric Shopify draft order id"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

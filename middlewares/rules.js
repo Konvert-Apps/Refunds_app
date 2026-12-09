@@ -5,6 +5,7 @@ const redis = require("../utils/redisClient");
 const RefundRules = require("../models/refundRulesModel");
 const RefundStat = require("../models/refundStatModel");
 const { getFlitsCashback } = require("../services/flitsService");
+const { can } = require("../utils/roles");
 
 // Optional JSON Schema validation (keeps Admin/UI and server in sync)
 let validateRefundRules = null;
@@ -209,7 +210,7 @@ async function buildRefundContext(req, res, next) {
       rules,
       user: {
         id: req.user && req.user._id ? String(req.user._id) : null,
-        roles: (req.user && req.user.roles) || [],
+        role: (req.user && req.user.role) || null,
       },
       order: order
         ? {
@@ -395,7 +396,7 @@ function evaluateRefundRules(context) {
     typeof rules.requireSupervisorAbovePercent === "number"
   ) {
     if (refund.requestedPercent > rules.requireSupervisorAbovePercent) {
-      const hasSupervisor = (user.roles || []).includes("super_admin");
+      const hasSupervisor = can(user.role, "approveRefund");
       matched.push("requireSupervisorAbovePercent");
       if (!hasSupervisor) {
         outcome = "REQUIRE_APPROVAL";
@@ -442,7 +443,7 @@ function applyRefundRules(req, res, next) {
         return res.status(403).json({ error: "Refund denied by policy", decision });
       }
       if (decision.outcome === "REQUIRE_APPROVAL") {
-        res.locals.requiresApproval = !(ctx.user.roles || []).includes("super_admin");
+        res.locals.requiresApproval = !can(ctx.user.role, "approveRefund");
       }
       return next();
     }

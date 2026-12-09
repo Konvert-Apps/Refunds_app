@@ -5,6 +5,7 @@ import { CustomSelect } from '../components/CustomSelect';
 import { OrderTimelineModal } from '../components/OrderTimelineModal';
 import { FilterIcon } from '@shopify/polaris-icons';
 import api from '../apiClient';
+import { useAuth } from '../auth/AuthContext';
 import {
 	useAgentSearch,
 	type CashbackStatus,
@@ -38,6 +39,9 @@ interface BulkPreviewResponse {
 }
 
 export default function AgentDashboard() {
+	// Viewers (no `refund` capability) can search and look, but not act.
+	const { can } = useAuth();
+	const canRefund = can('refund');
 	const {
 		searchMode,
 		setSearchMode,
@@ -488,7 +492,7 @@ export default function AgentDashboard() {
 
                         return (
                           <IndexTable.Row id={order.id.toString()} key={order.id} position={index}>
-                            <IndexTable.Cell><Checkbox label="" checked={false} onChange={() => {}} /></IndexTable.Cell>
+                            <IndexTable.Cell>{canRefund ? <Checkbox label="" checked={false} onChange={() => {}} /> : null}</IndexTable.Cell>
                             <IndexTable.Cell>
                               {/* The order ID doubles as the details affordance — the actions
                                   cell is already crowded, and this mirrors Shopify admin. */}
@@ -520,11 +524,13 @@ export default function AgentDashboard() {
                               </Tooltip>
                             </IndexTable.Cell>
                             <IndexTable.Cell>
-                              <InlineStack gap="200" align="end">
-                                <Button size="slim" onClick={() => openConfirmFull(order)} disabled={!refundEnabled(p)}>Process Refund</Button>
-                                <Button size="slim" variant="secondary" onClick={() => openPartialDialog(order)}>Partial Refund</Button>
-                                <Button size="slim" variant="tertiary" onClick={() => openCommentDialog(order.id)}>Add Comment</Button>
-                              </InlineStack>
+                              {canRefund && (
+                                <InlineStack gap="200" align="end">
+                                  <Button size="slim" onClick={() => openConfirmFull(order)} disabled={!refundEnabled(p)}>Process Refund</Button>
+                                  <Button size="slim" variant="secondary" onClick={() => openPartialDialog(order)}>Partial Refund</Button>
+                                  <Button size="slim" variant="tertiary" onClick={() => openCommentDialog(order.id)}>Add Comment</Button>
+                                </InlineStack>
+                              )}
                             </IndexTable.Cell>
                           </IndexTable.Row>
                         );

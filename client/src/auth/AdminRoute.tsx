@@ -1,20 +1,17 @@
 import { Box, Typography } from '@mui/material';
 import { useAuth } from './AuthContext';
+import type { Capability } from './roles';
 
 type Props = {
   children: React.ReactNode;
-  allowedRoles?: Array<'platform_admin' | 'super_admin' | 'user_admin'>;
+  /** Capability the page needs (see utils/roles.js on the server). */
+  requires: Capability;
 };
 
-export default function AdminRoute({ children, allowedRoles }: Props) {
-  const { user } = useAuth();
-  const roles = (user?.role ? [user.role] : (user as any)?.roles) || [];
-  const normalized = roles.map((r: string) => r?.toLowerCase?.());
-  const defaultAllowed = new Set(['platform_admin', 'super_admin', 'user_admin']);
-  const allowed = new Set((allowedRoles || Array.from(defaultAllowed)).map((r) => r.toLowerCase()));
-  const authorized = normalized.some((r: string) => allowed.has(r));
+export default function AdminRoute({ children, requires }: Props) {
+  const { can } = useAuth();
 
-  if (!authorized) {
+  if (!can(requires)) {
     return (
       <Box sx={{ p: 3 }}>
         <Typography variant="h6" gutterBottom>403 — Not allowed</Typography>

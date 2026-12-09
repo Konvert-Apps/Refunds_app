@@ -14,26 +14,26 @@ router.use(authController.protect);
 router
   .route('/')
   .get(
-    authController.restrictTo('platform_admin'),
+    authController.requireCapability('manageTenants'),
     tenantController.getAllTenants
   )
   .post(
-    authController.restrictTo('platform_admin'),
+    authController.requireCapability('manageTenants'),
     tenantController.createTenant
   );
 
 router
   .route('/:id')
   .get(
-    authController.restrictTo('platform_admin'),
+    authController.requireCapability('manageTenants'),
     tenantController.getTenant
   )
   .patch(
-    authController.restrictTo('platform_admin'),
+    authController.requireCapability('manageTenants'),
     tenantController.updateTenant
   )
   .delete(
-    authController.restrictTo('platform_admin'),
+    authController.requireCapability('manageTenants'),
     tenantController.deleteTenant
   );
 
