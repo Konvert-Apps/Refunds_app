@@ -7,6 +7,26 @@ const {
 // Accepts either a numeric Shopify order id or a full Order GID.
 const ORDER_ID_PATTERN = /^(?:gid:\/\/shopify\/Order\/)?\d+$/;
 
+// Shopify reports several unrelated problems as "access denied"; tell them
+// apart so the UI never blames the wrong one.
+function describeForbidden(detail) {
+  const raw = String(detail || "").trim();
+  if (/ip restrictions/i.test(raw)) {
+    return `Shopify blocked this request because the server's IP address isn't on the app's IP allowlist. (${raw})`;
+  }
+  if (/read_all_orders/i.test(raw)) {
+    return "Shopify denied access to this order's events. Orders older than 60 days require the read_all_orders scope.";
+  }
+  if (/access denied|required access|access scope/i.test(raw)) {
+    return `The Shopify app is missing a permission needed to load this timeline. (${raw})`;
+  }
+  return raw
+    ? `Shopify refused access to this order's timeline. (${raw})`
+    : "Shopify refused access to this order's timeline.";
+}
+
+exports.describeForbidden = describeForbidden;
+
 /**
  * GET /api/v1/orders/:orderId/timeline
  *
@@ -43,10 +63,7 @@ exports.getOrderTimeline = async (req, res) => {
       : await getOrderDetail(common);
 
     if (result.status === "forbidden") {
-      return res.status(403).json({
-        error:
-          "Shopify denied access to this order's events. Orders older than 60 days require the read_all_orders scope.",
-      });
+      return res.status(403).json({ error: describeForbidden(result.error) });
     }
 
     if (result.status !== "ok") {

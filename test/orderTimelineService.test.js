@@ -453,3 +453,22 @@ test("clamps the page size and normalizes order ids", () => {
   assert.equal(toOrderGid(123), "gid://shopify/Order/123");
   assert.equal(toOrderGid("gid://shopify/Order/123"), "gid://shopify/Order/123");
 });
+
+test("describeForbidden names the real cause instead of blaming read_all_orders", () => {
+  const { describeForbidden } = require("../controllers/orderTimelineController");
+
+  assert.match(
+    describeForbidden("[API] This app's IP restrictions don't allow requests from 1.2.3.4."),
+    /IP allowlist/
+  );
+  assert.match(
+    describeForbidden("Access denied for author field. Required access: `read_users` access scope."),
+    /missing a permission/
+  );
+  assert.doesNotMatch(
+    describeForbidden("Access denied for author field. Required access: `read_users` access scope."),
+    /60 days/
+  );
+  assert.match(describeForbidden("Requires read_all_orders."), /60 days/);
+  assert.match(describeForbidden(""), /refused access/);
+});

@@ -79,7 +79,8 @@ const EVENT_NODE_FIELDS = `
   }
   ... on CommentEvent {
     rawMessage
-    author { name email }
+    # Deliberately not selecting 'author { name email }': StaffMember needs the
+    # read_users scope, and a single unauthorised field fails the whole query.
   }
 `;
 
@@ -414,7 +415,19 @@ async function postGraphql(options) {
   } catch (err) {
     const httpStatus = err?.response?.status || null;
     if (httpStatus === 401 || httpStatus === 403) {
-      return { ok: false, status: "forbidden", error: "Shopify denied access to this order." };
+      // Keep Shopify's own explanation (e.g. an IP allowlist block) so callers
+      // can tell it apart from a missing scope.
+      const body = err?.response?.data?.errors;
+      const reason = Array.isArray(body)
+        ? body.map((e) => e?.message || String(e)).join("; ")
+        : typeof body === "string"
+          ? body
+          : null;
+      return {
+        ok: false,
+        status: "forbidden",
+        error: reason || "Shopify denied access to this order.",
+      };
     }
     return {
       ok: false,
