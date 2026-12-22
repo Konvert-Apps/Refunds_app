@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Box, Card, Text, BlockStack, InlineGrid, InlineStack, TextField, Checkbox, Button, Banner } from '@shopify/polaris';
+import { useEffect, useState } from 'react';
+import { Card, Text, BlockStack, InlineGrid, InlineStack, TextField, Checkbox, Button, Banner, Divider } from '@shopify/polaris';
 import { CustomSelect } from '../components/CustomSelect';
 import api from '../apiClient';
 
-import { useAuth } from '../auth/AuthContext';
+import { SELECT_TENANT_MESSAGE, useAuth } from '../auth/AuthContext';
+import { PageHeading } from '../components/PageHeading';
 
 // Lightweight model matching the OpenAPI RefundRulesPayload
 type Rules = {
@@ -19,37 +20,41 @@ type Rules = {
 };
 
 export default function AdminRules() {
-  const { selectedTenantId, isStoreLocked } = useAuth();
-  // Store-locked roles always edit their own store's rules; others pick a store first.
-  const isSuperAdmin = isStoreLocked;
+  const { specificTenantId, isStoreLocked } = useAuth();
+  return <RulesForm key={specificTenantId} hasTenant={!!specificTenantId} isStoreLocked={isStoreLocked} />;
+}
+
+function RulesForm({ hasTenant, isStoreLocked }: { hasTenant: boolean; isStoreLocked: boolean }) {
   const [draft, setDraft] = useState<Rules>({});
   const [allowText, setAllowText] = useState<string>("");
+  const [loading, setLoading] = useState(hasTenant);
   const [publishing, setPublishing] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
-  const canPublish = useMemo(() => (isSuperAdmin || !!selectedTenantId) && !publishing, [isSuperAdmin, selectedTenantId, publishing]);
+  const disabled = !hasTenant || loading || publishing;
 
   useEffect(() => {
+    if (!hasTenant) return;
     let mounted = true;
     async function load() {
-      setMsg(null);
       try {
         const res = await api.get('/refund-rules/active');
         if (!mounted) return;
-  const data = (res.data?.data?.data) || res.data?.data || res.data; // accept all shapes per docs
-  const rules = data?.rules || {};
-  setDraft(rules);
-  setAllowText(Array.isArray(rules.allowPaymentMethods) ? rules.allowPaymentMethods.join('\n') : '');
+        const data = res.data?.data?.data || res.data?.data || res.data;
+        const rules = data?.rules || {};
+        setDraft(rules);
+        setAllowText(Array.isArray(rules.allowPaymentMethods) ? rules.allowPaymentMethods.join('\n') : '');
       } catch (e:any) {
-        setMsg({ type: 'info', text: e?.response?.data?.error || 'No active ruleset yet for this tenant.' });
-        setDraft({});
+        if (mounted) {
+          setMsg({ type: 'info', text: e?.response?.data?.error || 'No active ruleset yet for this tenant.' });
+        }
       } finally {
-        // no-op
+        if (mounted) setLoading(false);
       }
     }
     load();
     return () => { mounted = false; };
-  }, [selectedTenantId]);
+  }, [hasTenant]);
 
   const update = (patch: Partial<Rules>) => setDraft((d) => ({ ...d, ...patch }));
 
@@ -67,10 +72,7 @@ export default function AdminRules() {
       .filter(Boolean);
 
   async function publish() {
-    if (!isSuperAdmin && !selectedTenantId) {
-      setMsg({ type: 'error', text: 'Select a tenant first.' });
-      return;
-    }
+    if (disabled) return;
     setPublishing(true);
     setMsg(null);
     try {
@@ -86,26 +88,23 @@ export default function AdminRules() {
   }
 
   return (
-    <Box>
-      <Box paddingBlockEnd="400">
-        <Text as="h1" variant="headingLg">Set Refund Rules</Text>
-        <Text as="p" tone="subdued">
-          {isSuperAdmin ? 'Edit and publish a new active ruleset for your tenant' : 'Edit and publish a new active ruleset for the selected tenant'}
-        </Text>
-      </Box>
+    <div className="page-form">
+      <PageHeading title="Refund rules" description="Set refund limits and when requests need approval." />
 
-      <Card>
-        <Box padding="400">
+      <Card padding="500">
           <BlockStack gap="500">
+            {!hasTenant && <Banner tone="info">{isStoreLocked ? 'Your account has no assigned shop.' : SELECT_TENANT_MESSAGE}</Banner>}
             {msg && (
               <Banner tone={msg.type === 'error' ? 'critical' : msg.type === 'success' ? 'success' : 'info'}>
                 {msg.text}
               </Banner>
             )}
 
-            <InlineGrid columns={{ xs: 1, sm: 3 }} gap="400">
+            <BlockStack gap="200">
+              <Text as="h2" variant="headingMd">Enforcement</Text>
               <CustomSelect
                 label="Mode"
+                disabled={disabled}
                 options={[
                   { label: 'Observe', value: 'observe' },
                   { label: 'Warn', value: 'warn' },
@@ -114,25 +113,30 @@ export default function AdminRules() {
                 value={draft.mode || 'observe'}
                 onChange={(v) => update({ mode: v as Rules['mode'] })}
               />
+              <Text as="p" variant="bodySm" tone="subdued">Observe records decisions, Warn also returns a warning, and Enforce applies the decisions.</Text>
+            </BlockStack>
+            <Divider />
+            <Text as="h2" variant="headingMd">Limits and approvals</Text>
+            <InlineGrid columns={{ xs: 1, sm: 2, lg: 3 }} gap="400">
               <TextField
-                label="Max Refund %"
+                label="Maximum refund (%)"
+                disabled={disabled}
                 type="number"
                 value={draft.maxRefundPercent != null ? String(draft.maxRefundPercent) : ''}
                 onChange={(v) => update({ maxRefundPercent: v === '' ? undefined : Number(v) })}
                 autoComplete="off"
               />
               <TextField
-                label="Need Supervision %"
+                label="Require approval above (%)"
+                disabled={disabled}
                 type="number"
                 value={draft.requireSupervisorAbovePercent != null ? String(draft.requireSupervisorAbovePercent) : ''}
                 onChange={(v) => update({ requireSupervisorAbovePercent: v === '' ? undefined : Number(v) })}
                 autoComplete="off"
               />
-            </InlineGrid>
-
-            <InlineGrid columns={{ xs: 1, sm: 3 }} gap="400">
               <TextField
-                label="Max Refund per day"
+                label="Maximum refunds per day"
+                disabled={disabled}
                 type="number"
                 value={draft.maxRefundsPerDay != null ? String(draft.maxRefundsPerDay) : ''}
                 onChange={(v) => update({ maxRefundsPerDay: v === '' ? undefined : Number(v) })}
@@ -140,13 +144,15 @@ export default function AdminRules() {
               />
               <TextField
                 label="Refund window (days)"
+                disabled={disabled}
                 type="number"
                 value={draft.refundWindowDays != null ? String(draft.refundWindowDays) : ''}
                 onChange={(v) => update({ refundWindowDays: v === '' ? null : Number(v) })}
                 autoComplete="off"
               />
               <TextField
-                label="Max Lifetime Refund Count"
+                label="Maximum lifetime refunds"
+                disabled={disabled}
                 type="number"
                 value={draft.maxLifetimeRefundCount != null ? String(draft.maxLifetimeRefundCount) : ''}
                 onChange={(v) => update({ maxLifetimeRefundCount: v === '' ? undefined : Number(v) })}
@@ -154,41 +160,42 @@ export default function AdminRules() {
               />
             </InlineGrid>
 
+            <Divider />
+            <Text as="h2" variant="headingMd">Order eligibility</Text>
             <TextField
-              label="Allowed Payment Methods"
+              label="Allowed payment methods"
+              disabled={disabled}
               value={allowText}
               onChange={setAllowText}
               onBlur={() => update({ allowPaymentMethods: parseAllow(allowText) })}
               multiline={3}
-              helpText="(use comma or new line for seperation)"
+              helpText="Separate payment methods with a comma or a new line."
               autoComplete="off"
             />
 
             <InlineStack gap="500">
               <Checkbox
-                label="Bypass % Cap for Partials"
+                label="Bypass the percentage cap for partial refunds"
+                disabled={disabled}
                 checked={!!draft.bypassPercentCapForPartials}
                 onChange={(checked) => update({ bypassPercentCapForPartials: checked })}
               />
               <Checkbox
-                label="Block if already refunded"
+                label="Block orders that already have a refund"
+                disabled={disabled}
                 checked={!!draft.blockIfAlreadyRefunded}
                 onChange={(checked) => update({ blockIfAlreadyRefunded: checked })}
               />
             </InlineStack>
 
             <InlineStack align="start" blockAlign="center" gap="300">
-              <Button variant="primary" onClick={publish} loading={publishing} disabled={!canPublish}>
-                Publish
+              <Button variant="primary" onClick={publish} loading={publishing} disabled={disabled}>
+                Publish rules
               </Button>
-              {!isSuperAdmin && !selectedTenantId && (
-                <Text as="span" variant="bodySm" tone="subdued">Select a tenant to enable publishing</Text>
-              )}
             </InlineStack>
           </BlockStack>
-        </Box>
       </Card>
-    </Box>
+    </div>
   );
 }
 

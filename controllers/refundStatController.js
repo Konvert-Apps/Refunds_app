@@ -1,4 +1,5 @@
 const RefundStat = require('../models/refundStatModel');
+const Tenant = require('../models/tenantModel');
 const catchAsync = require('../utils/catchAsync');
 
 // Ensure queries are scoped to the resolved tenant
@@ -113,9 +114,7 @@ exports.getAllRefundStats = catchAsync(async (req, res, next) => {
   // Lookups for user (last actor id in `user`) and tenant; include inactive by bypassing Mongoose middleware (native $lookup)
   pipeline.push(
     { $lookup: { from: 'users', localField: 'user', foreignField: '_id', as: 'user' } },
-    { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-    { $lookup: { from: 'tenants', localField: 'tenant', foreignField: '_id', as: 'tenant' } },
-    { $unwind: { path: '$tenant', preserveNullAndEmptyArrays: true } }
+    { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } }
   );
 
   const totalPipeline = [
@@ -140,6 +139,12 @@ exports.getAllRefundStats = catchAsync(async (req, res, next) => {
     RefundStat.aggregate(totalPipeline)
   ]);
   const total = totalArr[0]?.count || 0;
+
+  // Tenants live in another database (arch-auth), so resolve names here instead of $lookup.
+  const names = await Tenant.namesByIds(items.map((i) => i.tenant));
+  for (const item of items) {
+    if (item.tenant) item.tenant = { _id: item.tenant, name: names.get(String(item.tenant))?.name };
+  }
 
   res.status(200).json({
     status: 'success',

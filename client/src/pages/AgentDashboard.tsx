@@ -1,11 +1,12 @@
-import { useMemo, useState } from 'react';
-import { Page, Layout, Card, Text, TextField, InlineStack, Badge, Button, IndexTable, Modal, Box, Checkbox, BlockStack, Tooltip, UnstyledButton } from '@shopify/polaris';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Banner, Card, Icon, Text, TextField, InlineStack, Badge, Button, IndexTable, Modal, Box, Checkbox, BlockStack, Tooltip, UnstyledButton } from '@shopify/polaris';
 import { toast } from 'sonner';
 import { CustomSelect } from '../components/CustomSelect';
 import { OrderTimelineModal } from '../components/OrderTimelineModal';
-import { FilterIcon } from '@shopify/polaris-icons';
+import { CashDollarIcon, OrderIcon, SearchIcon } from '@shopify/polaris-icons';
 import api from '../apiClient';
-import { useAuth } from '../auth/AuthContext';
+import { SELECT_TENANT_MESSAGE, useAuth } from '../auth/AuthContext';
+import { PageHeading } from '../components/PageHeading';
 import {
 	useAgentSearch,
 	type CashbackStatus,
@@ -19,6 +20,12 @@ import {
 // backend trims and truncates to this, so cap input here rather than silently
 // dropping characters server-side.
 const NOTE_MAX_LENGTH = 500;
+
+const searchOptions = [
+  { label: 'Phone number', value: 'phone', placeholder: 'Enter a phone number' },
+  { label: 'Order name', value: 'orderName', placeholder: 'Enter an order name, e.g. #1234' },
+  { label: 'Email address', value: 'email', placeholder: 'Enter a customer email' },
+] as const;
 
 const emptyConfirm = {
 	open: false,
@@ -40,7 +47,8 @@ interface BulkPreviewResponse {
 
 export default function AgentDashboard() {
 	// Viewers (no `refund` capability) can search and look, but not act.
-	const { can } = useAuth();
+	const { can, specificTenantId, isStoreLocked } = useAuth();
+	const hasTenant = !!specificTenantId;
 	const canRefund = can('refund');
 	const {
 		searchMode,
@@ -61,6 +69,8 @@ export default function AgentDashboard() {
 		clearSearch,
 	} = useAgentSearch();
 	const [loading, setLoading] = useState(false);
+	const searchRequest = useRef<AbortController | null>(null);
+	useEffect(() => () => searchRequest.current?.abort(), []);
 	const [error, setError] = useState<string | null>(null);
 	// Partial refund dialog state
 	const [partialDlg, setPartialDlg] = useState<{ open: boolean; order: OrderSummary | null }>({ open: false, order: null });
@@ -93,6 +103,9 @@ export default function AgentDashboard() {
 
 	async function onSearch(e: React.FormEvent) {
 		e.preventDefault();
+		if (!hasTenant || !query.trim() || loading) return;
+		const request = new AbortController();
+		searchRequest.current = request;
 		setError(null);
 		setLoading(true);
 		setOrders(null);
@@ -102,13 +115,15 @@ export default function AgentDashboard() {
 		setCashbackStatus('idle');
 		try {
 			const params = searchMode === 'phone' ? { phone: query } : searchMode === 'email' ? { email: query } : { orderName: query };
-			const res = await api.get<GetOrdersResponse>('/orders', { params });
+			const res = await api.get<GetOrdersResponse>('/orders', { params, signal: request.signal });
+			if (request.signal.aborted) return;
 			const found = res.data.orders || [];
 			setOrders(found);
 			if (found.length) {
 				const items = found.map(o => ({ orderId: o.id }));
 				const body = searchMode === 'phone' ? { phone: query, items } : { items };
-				const p = await api.post<BulkPreviewResponse>('/refund/preview/bulk', body);
+				const p = await api.post<BulkPreviewResponse>('/refund/preview/bulk', body, { signal: request.signal });
+				if (request.signal.aborted) return;
 					const byId: Record<string, PreviewResult> = {};
 				let summary: CashbackSummary | null = p.data.cashbackSummary ?? null;
 				for (const r of p.data.results) {
@@ -134,9 +149,9 @@ export default function AgentDashboard() {
 			}
 			setLastFetchedAt(Date.now());
 		} catch (err: any) {
-			setError(err?.response?.data?.error || 'Failed to fetch orders');
+			if (!request.signal.aborted) setError(err?.response?.data?.error || 'Failed to fetch orders');
 		} finally {
-			setLoading(false);
+			if (!request.signal.aborted) setLoading(false);
 		}
 	}
 
@@ -345,242 +360,144 @@ export default function AgentDashboard() {
 
 
   return (
-    <Page title="Refunds" fullWidth>
-      <Layout>
-        <Layout.Section>
-          <Card padding="0">
-            {/* Custom Pill-style Tabs */}
-            <Box padding="400" borderBlockEndWidth="100" borderColor="border">
-              <InlineStack gap="400">
-                <button
-                  onClick={() => setTab(0)}
-                  style={{
-                    padding: '8px 16px',
-                    borderRadius: '8px',
-                    border: 'none',
-                    backgroundColor: tab === 0 ? 'var(--p-color-bg-surface-secondary)' : 'transparent',
-                    color: 'var(--p-color-text)',
-                    fontWeight: tab === 0 ? 'bold' : 'normal',
-                    cursor: 'pointer',
-                    fontSize: '14px'
-                  }}
-                >
-                  Orders
-                </button>
-                <button
-                  onClick={() => setTab(1)}
-                  style={{
-                    padding: '8px 16px',
-                    borderRadius: '8px',
-                    border: 'none',
-                    backgroundColor: tab === 1 ? 'var(--p-color-bg-surface-secondary)' : 'transparent',
-                    color: 'var(--p-color-text)',
-                    fontWeight: tab === 1 ? 'bold' : 'normal',
-                    cursor: 'pointer',
-                    fontSize: '14px'
-                  }}
-                >
-                  Cashback
-                </button>
-              </InlineStack>
-            </Box>
-            
-            <Box padding="400">
-              {error && <Box paddingBlockEnd="400"><Text as="p" tone="critical">{error}</Text></Box>}
-              
-              <InlineStack gap="300" blockAlign="center" wrap={false}>
-                <div style={{ flex: 1 }}>
-                  <InlineStack gap="200" wrap={false} blockAlign="center">
-                    <div style={{ width: '200px' }}>
-                      <CustomSelect
-                        options={[
-                          {label: 'Contact Number', value: 'phone'},
-                          {label: 'Order ID', value: 'orderName'},
-                          {label: 'Email', value: 'email'}
-                        ]}
-                        value={searchMode}
-                        onChange={(v) => setSearchMode(v as 'phone'|'orderName'|'email')}
-                        fullWidth={true}
-                      />
-                    </div>
-                    <div style={{ flex: 1 }}>
-                      <TextField
-                        label="Search for Customer Details"
-                        labelHidden
-                        placeholder="Search Orders... (Phone, Order ID, Email)"
-                        autoComplete="off"
-                        value={query}
-                        onChange={setQuery}
-                        clearButton
-                        onClearButtonClick={clearSearch}
-                      />
-                    </div>
-                  </InlineStack>
+    <>
+      <PageHeading title="Refunds" description="Find Shopify orders, review eligibility, and issue full or partial refunds." />
+      <BlockStack gap="500">
+        <div className="refund-search">
+          <Card>
+            <BlockStack gap="400">
+              <Text as="h2" variant="headingMd">Find an order</Text>
+              {!hasTenant && (
+                <Banner tone="info">{isStoreLocked ? 'Your account has no assigned shop.' : SELECT_TENANT_MESSAGE}</Banner>
+              )}
+              {error && <Banner tone="critical">{error}</Banner>}
+              <form className="refund-search-form" onSubmit={onSearch}>
+                <div className="refund-search-mode">
+                  <CustomSelect
+                    label="Search by"
+                    options={[...searchOptions]}
+                    value={searchMode}
+                    onChange={(mode) => setSearchMode(mode as typeof searchMode)}
+                    disabled={!hasTenant || loading}
+                  />
                 </div>
-                <Button onClick={() => onSearch({ preventDefault: () => {} } as any)} disabled={loading || !query.trim()}>
-                  {loading ? 'Searching...' : 'Search'}
-                </Button>
-                <Button icon={FilterIcon} onClick={() => {}} />
-              </InlineStack>
-
-              <Box paddingBlockStart="400">
-                {orders && orders.length === 0 && !loading && (
-                   <Text as="p" tone="subdued">No orders found.</Text>
-                )}
-
-                {tab === 0 && orders && orders.length > 0 && (
-                  <div className="custom-table-header">
-                    <style>{`
-                      .custom-table-header .Polaris-IndexTable-IndexTableHead {
-                        background-color: var(--p-color-bg-surface-secondary);
-                      }
-                      .custom-table-header .Polaris-IndexTable__HeaderCell {
-                        background-color: transparent !important;
-                        border-bottom: 1px solid var(--p-color-border-subdued);
-                      }
-                      .custom-table-header .order-id-button {
-                        cursor: pointer;
-                        text-align: left;
-                      }
-                      .custom-table-header .order-id-button:hover {
-                        text-decoration: underline;
-                      }
-                      .custom-table-header .reason-cell {
-                        max-width: 240px;
-                        min-width: 0;
-                        overflow: hidden;
-                      }
-                    `}</style>
-                    <IndexTable
-                      resourceName={resourceName}
-                      itemCount={orders.length}
-                      headings={[
-                        { title: '' },
-                        { title: 'Order ID' },
-                        { title: 'Created On' },
-                        { title: 'Customer' },
-                        { title: 'Contact No.' },
-                        { title: 'Refund Amount' },
-                        { title: 'Refund Status' },
-                        { title: 'Reason' },
-                        { title: '' },
-                      ]}
-                      selectable={false}
-                    >
-                      {merged.map(({ order, preview: p }, index) => {
-                        const customer = order.customer ? `${order.customer.first_name}` : 'Unknown';
-                        const phone = order.customer?.phone || 'N/A';
-                        
-                        const dateObj = new Date(order.created_at);
-                        const dateStr = dateObj.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' });
-                        const timeStr = dateObj.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-                        
-                        const amount = order.current_subtotal_price ? `₹${parseFloat(order.current_subtotal_price).toLocaleString('en-IN', { minimumFractionDigits: 2 })}` : 'N/A';
-                        const statusOutcome = p?.decision?.outcome || 'Pending';
-                        const reason = p?.decision?.reason || 'Loading hints...';
-                        
-                        // Mapping target mockup status badges
-                        let badges = [];
-                        if (statusOutcome === 'DENY') {
-                          badges.push(<Badge tone="critical">Rejected</Badge>);
-                          badges.push(<Badge tone="warning">Unfulfilled</Badge>);
-                        } else if (statusOutcome === 'ALLOW') {
-                          badges.push(<Badge tone="success">Processed</Badge>);
-                        } else if (statusOutcome === 'REQUIRE_APPROVAL') {
-                           badges.push(<Badge tone="info">Fullfillable</Badge>);
-                        }
-
-                        return (
-                          <IndexTable.Row id={order.id.toString()} key={order.id} position={index}>
-                            <IndexTable.Cell>{canRefund ? <Checkbox label="" checked={false} onChange={() => {}} /> : null}</IndexTable.Cell>
-                            <IndexTable.Cell>
-                              {/* The order ID doubles as the details affordance — the actions
-                                  cell is already crowded, and this mirrors Shopify admin. */}
-                              <Tooltip content="View order details" preferredPosition="above">
-                                <UnstyledButton className="order-id-button" onClick={() => openTimelineDialog(order)}>
-                                  <Text as="span" fontWeight="bold">#{order.name}</Text>
-                                </UnstyledButton>
-                              </Tooltip>
-                            </IndexTable.Cell>
-                            <IndexTable.Cell>
-                              <BlockStack gap="050">
-                                <Text as="span" variant="bodySm">{dateStr}</Text>
-                                <Text as="span" variant="bodySm" tone="subdued">{timeStr}</Text>
-                              </BlockStack>
-                            </IndexTable.Cell>
-                            <IndexTable.Cell>{customer}</IndexTable.Cell>
-                            <IndexTable.Cell>{phone}</IndexTable.Cell>
-                            <IndexTable.Cell><Text as="span" fontWeight="semibold">{amount}</Text></IndexTable.Cell>
-                            <IndexTable.Cell>
-                              <InlineStack gap="100">{badges}</InlineStack>
-                            </IndexTable.Cell>
-                            <IndexTable.Cell>
-                              {/* Reasons can be long enough to spill over the action buttons, so
-                                  clip to one line here and keep the full text in a tooltip. */}
-                              <Tooltip content={reason} preferredPosition="above" width="wide">
-                                <div className="reason-cell">
-                                  <Text as="span" tone="subdued" variant="bodySm" truncate>{reason}</Text>
-                                </div>
-                              </Tooltip>
-                            </IndexTable.Cell>
-                            <IndexTable.Cell>
-                              {canRefund && (
-                                <InlineStack gap="200" align="end">
-                                  <Button size="slim" onClick={() => openConfirmFull(order)} disabled={!refundEnabled(p)}>Process Refund</Button>
-                                  <Button size="slim" variant="secondary" onClick={() => openPartialDialog(order)}>Partial Refund</Button>
-                                  <Button size="slim" variant="tertiary" onClick={() => openCommentDialog(order.id)}>Add Comment</Button>
-                                </InlineStack>
-                              )}
-                            </IndexTable.Cell>
-                          </IndexTable.Row>
-                        );
-                      })}
-                    </IndexTable>
-                  </div>
-                )}
-
-                {tab === 1 && (
-                  <Box paddingBlockStart="200">
-                    {cashbackSummary ? (
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '16px' }}>
-                        <Card>
-                          <BlockStack gap="100">
-                            <Text as="p" tone="subdued">Total credited</Text>
-                            <Text as="p" variant="headingLg">{formatCashback(cashbackSummary.totalCredited)}</Text>
-                          </BlockStack>
-                        </Card>
-                        <Card>
-                          <BlockStack gap="100">
-                            <Text as="p" tone="subdued">Total deducted</Text>
-                            <Text as="p" variant="headingLg">{formatCashback(cashbackSummary.totalDeducted)}</Text>
-                          </BlockStack>
-                        </Card>
-                        <Card>
-                          <BlockStack gap="100">
-                            <Text as="p" tone="subdued">Available balance</Text>
-                            <Text as="p" variant="headingLg">{formatCashback(cashbackSummary.availableBalance)}</Text>
-                          </BlockStack>
-                        </Card>
-                      </div>
-                    ) : (
-                      <Text as="p" tone="subdued">
-                        {cashbackStatus === 'not_configured'
-                          ? 'Flits cashback is not configured for this environment.'
-                          : cashbackStatus === 'multiple_customers'
-                            ? 'Cashback is available for multiple customers and cannot be shown as one summary.'
-                            : cashbackStatus === 'unavailable'
-                              ? 'Cashback information is temporarily unavailable.'
-                              : 'Search for a customer to load cashback information.'}
-                      </Text>
-                    )}
-                  </Box>
-                )}
-
-              </Box>
-            </Box>
+                <TextField
+                  label="Search orders"
+                  labelHidden
+                  prefix={<Icon source={SearchIcon} tone="subdued" />}
+                  placeholder={searchOptions.find((option) => option.value === searchMode)?.placeholder}
+                  autoComplete="off"
+                  value={query}
+                  onChange={setQuery}
+                  clearButton
+                  onClearButtonClick={clearSearch}
+                  disabled={!hasTenant || loading}
+                />
+                <Button submit variant="primary" loading={loading} disabled={!hasTenant || !query.trim()}>Search</Button>
+              </form>
+            </BlockStack>
           </Card>
-        </Layout.Section>
-      </Layout>
+        </div>
+
+        <Card padding="0">
+          <div className="refund-results">
+            <div className="refund-tabs" role="group" aria-label="Refund search results">
+              <button type="button" onClick={() => setTab(0)} aria-pressed={tab === 0}><Icon source={OrderIcon} /> Orders</button>
+              <button type="button" onClick={() => setTab(1)} aria-pressed={tab === 1}><Icon source={CashDollarIcon} /> Cashback</button>
+            </div>
+            {tab === 0 && hasTenant && orders && orders.length > 0 ? (
+              <IndexTable
+                resourceName={resourceName}
+                itemCount={orders.length}
+                headings={[
+                  { title: 'Order' },
+                  { title: 'Created' },
+                  { title: 'Customer' },
+                  { title: 'Subtotal' },
+                  { title: 'Eligibility' },
+                  ...(canRefund ? [{ title: 'Actions' }] : []),
+                ]}
+                selectable={false}
+              >
+                {merged.map(({ order, preview: result }, index) => {
+                  const customer = [order.customer?.first_name, order.customer?.last_name].filter(Boolean).join(' ') || 'Unknown customer';
+                  const contact = order.customer?.phone || order.customer?.email;
+                  const date = new Date(order.created_at);
+                  const subtotal = order.current_subtotal_price ? formatCashback(Number(order.current_subtotal_price)) : '—';
+                  const outcome = result?.decision?.outcome;
+                  const eligibility = outcome === 'DENY' ? <Badge tone="critical">Ineligible</Badge>
+                    : outcome === 'ALLOW' ? <Badge tone="success">Eligible</Badge>
+                      : outcome === 'REQUIRE_APPROVAL' ? <Badge tone="attention">Approval required</Badge>
+                        : <Badge>{loading ? 'Checking' : 'Unavailable'}</Badge>;
+
+                  return (
+                    <IndexTable.Row id={String(order.id)} key={order.id} position={index}>
+                      <IndexTable.Cell>
+                        <UnstyledButton className="order-id-button" onClick={() => openTimelineDialog(order)}>
+                          <Text as="span" fontWeight="semibold">{order.name || order.id}</Text>
+                        </UnstyledButton>
+                      </IndexTable.Cell>
+                      <IndexTable.Cell>
+                        <BlockStack gap="050">
+                          <Text as="span">{date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</Text>
+                          <Text as="span" tone="subdued" variant="bodySm">{date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</Text>
+                        </BlockStack>
+                      </IndexTable.Cell>
+                      <IndexTable.Cell>
+                        <BlockStack gap="050">
+                          <Text as="span" fontWeight="medium">{customer}</Text>
+                          {contact && <Text as="span" tone="subdued" variant="bodySm">{contact}</Text>}
+                        </BlockStack>
+                      </IndexTable.Cell>
+                      <IndexTable.Cell><Text as="span" fontWeight="semibold">{subtotal}</Text></IndexTable.Cell>
+                      <IndexTable.Cell>
+                        <BlockStack gap="100" inlineAlign="start">
+                          {eligibility}
+                          {result?.decision?.reason && (
+                            <Tooltip content={result.decision.reason}>
+                              <div className="reason-cell"><Text as="span" tone="subdued" variant="bodySm" truncate>{result.decision.reason}</Text></div>
+                            </Tooltip>
+                          )}
+                        </BlockStack>
+                      </IndexTable.Cell>
+                      {canRefund && (
+                        <IndexTable.Cell>
+                          <InlineStack gap="200">
+                            <Button size="slim" onClick={() => openConfirmFull(order)} disabled={!refundEnabled(result)}>Full refund</Button>
+                            <Button size="slim" onClick={() => openPartialDialog(order)}>Partial refund</Button>
+                            <Button size="slim" variant="tertiary" onClick={() => openCommentDialog(order.id)}>Add comment</Button>
+                          </InlineStack>
+                        </IndexTable.Cell>
+                      )}
+                    </IndexTable.Row>
+                  );
+                })}
+              </IndexTable>
+            ) : tab === 1 && hasTenant && cashbackSummary ? (
+              <div className="refund-cashback">
+                <div><Text as="p" tone="subdued">Total credited</Text><Text as="p" variant="headingLg">{formatCashback(cashbackSummary.totalCredited)}</Text></div>
+                <div><Text as="p" tone="subdued">Total deducted</Text><Text as="p" variant="headingLg">{formatCashback(cashbackSummary.totalDeducted)}</Text></div>
+                <div><Text as="p" tone="subdued">Available balance</Text><Text as="p" variant="headingLg">{formatCashback(cashbackSummary.availableBalance)}</Text></div>
+              </div>
+            ) : (
+              <div className="portal-empty" aria-live="polite">
+                <span className="portal-empty-icon"><Icon source={tab === 0 ? SearchIcon : CashDollarIcon} /></span>
+                <Text as="h2" variant="headingMd">
+                  {loading ? 'Searching…' : tab === 1 ? 'Cashback summary' : orders ? 'No orders found' : 'No orders to display'}
+                </Text>
+                {!loading && (
+                  <p>{tab === 0
+                    ? (orders ? 'Check the search term and try again.' : 'Search by phone number, order name, or email to see matching orders.')
+                    : cashbackStatus === 'not_configured' ? 'Flits cashback is not configured for this environment.'
+                      : cashbackStatus === 'multiple_customers' ? 'These orders belong to multiple customers. Search for one customer to see their balance.'
+                        : cashbackStatus === 'unavailable' ? 'Cashback information is temporarily unavailable.'
+                          : 'Search for a customer to load their cashback details.'}</p>
+                )}
+              </div>
+            )}
+          </div>
+        </Card>
+      </BlockStack>
 
       {/* Dialogs mapping */}
       <Modal
@@ -704,7 +621,7 @@ export default function AgentDashboard() {
         order={timelineDlg.order}
         onClose={closeTimelineDialog}
       />
-    </Page>
+    </>
 
 	);
 }

@@ -49,18 +49,26 @@ const getOrderTransactions = async (tenant, orderId) => {
   return response.data.transactions;
 };
 
+// 🔹 Utility: Shopify REST client for a tenant.
+// The SDK needs a non-empty apiKey/secret just to initialise, but every call is
+// authenticated by the session's access token. Tenants from pipelinecreds may not
+// carry client_id/client_secret, so fall back instead of failing to build the client.
+function shopifyRest(tenant, shop = `${tenant.shopDomain}.myshopify.com`) {
+  return new (shopifyApi({
+    apiKey: tenant.apiKey || process.env.SHOPIFY_API_KEY || "not-configured",
+    apiSecretKey: tenant.apiSecret || process.env.SHOPIFY_API_SECRET || "not-configured",
+    scopes: ["read_orders", "write_orders"],
+    hostName: tenant.shopDomain,
+    apiVersion: tenant.apiVersion || LATEST_API_VERSION,
+  })).clients.Rest({
+    session: { shop, accessToken: `${tenant.accessToken}` },
+  });
+}
+
 // 🔹 Utility: Check if order already has refunds
 async function hasRefunds(tenant, orderId) {
   try {
-    const client = new (shopifyApi({
-      apiKey: tenant.apiKey,
-      apiSecretKey: tenant.apiSecret,
-      scopes: ["read_orders", "write_orders"],
-      hostName: tenant.shopDomain,
-      apiVersion: tenant.apiVersion || LATEST_API_VERSION,
-    })).clients.Rest({
-      session: { shop: `${tenant.shopDomain}.myshopify.com`, accessToken: `${tenant.accessToken}` },
-    });
+    const client = shopifyRest(tenant);
 
     const response = await client.get({ path: `orders/${orderId}/refunds.json` });
     const refunds = response.body.refunds || [];
@@ -482,15 +490,7 @@ exports.refundOrderByPhone = async (req, res) => {
     if (!successfulTransaction)
       return res.status(400).json({ error: "No successful transaction found for this order." });
 
-    const client = new (shopifyApi({
-      apiKey: tenant.apiKey,
-      apiSecretKey: tenant.apiSecret,
-      scopes: ["read_orders", "write_orders"],
-      hostName: tenant.shopDomain,
-      apiVersion: tenant.apiVersion || LATEST_API_VERSION,
-    })).clients.Rest({
-      session: { shop: `${tenant.shopDomain}.myshopify.com`, accessToken: tenant.accessToken },
-    });
+    const client = shopifyRest(tenant);
 
     // --- Build refund payload (partial vs full) ---
     let refundPayload;
@@ -705,15 +705,7 @@ exports.approvePendingRefund = async (req, res) => {
       return res.status(400).json({ error: 'No successful transaction found for this order.' });
     }
 
-    const client = new (shopifyApi({
-      apiKey: tenant.apiKey,
-      apiSecretKey: tenant.apiSecret,
-      scopes: ['read_orders', 'write_orders'],
-      hostName: tenant.shopDomain,
-      apiVersion: tenant.apiVersion || LATEST_API_VERSION,
-    })).clients.Rest({
-      session: { shop: tenant.shopDomain, accessToken: tenant.accessToken },
-    });
+    const client = shopifyRest(tenant);
 
     let refundPayload;
     if (lineItems && lineItems.length > 0) {

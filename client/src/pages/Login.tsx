@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Box, Card, CardContent, CardActions, TextField, Button, Typography, Alert } from '@mui/material';
+import { Banner, BlockStack, Card, TextField, Button } from '@shopify/polaris';
 import api from '../apiClient';
+import { PageHeading } from '../components/PageHeading';
 
 export default function Login() {
 	const [email, setEmail] = useState('');
@@ -23,21 +24,21 @@ export default function Login() {
 	}
 
 	return (
-		<Box display="flex" justifyContent="center" alignItems="center" minHeight="60vh">
-			<Card sx={{ width: 380 }} component="form" onSubmit={onSubmit}>
-				<CardContent>
-					<Typography variant="h6" gutterBottom>Login</Typography>
-					{error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-					<TextField fullWidth label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} margin="normal" required />
-					<TextField fullWidth label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} margin="normal" required />
-				</CardContent>
-				<CardActions sx={{ p: 2 }}>
-					<Button type="submit" variant="contained" disabled={loading} fullWidth>
-						{loading ? 'Signing in…' : 'Login'}
-					</Button>
-				</CardActions>
-			</Card>
-		</Box>
+		<div className="login-page">
+			<div className="login-panel">
+				<Card padding="600">
+					<PageHeading title="Sign in" description="Access the Refunds Portal with your work account." />
+					<form onSubmit={onSubmit}>
+						<BlockStack gap="400">
+							{error && <Banner tone="critical">{error}</Banner>}
+							<TextField label="Email" type="email" value={email} onChange={setEmail} autoComplete="username" requiredIndicator />
+							<TextField label="Password" type="password" value={password} onChange={setPassword} autoComplete="current-password" requiredIndicator />
+							<Button submit variant="primary" loading={loading} disabled={!email.trim() || !password} fullWidth>Sign in</Button>
+						</BlockStack>
+					</form>
+				</Card>
+			</div>
+		</div>
 	);
 }
 

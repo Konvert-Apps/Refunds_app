@@ -1,6 +1,7 @@
 const AppError = require('../utils/appError');
 const mongoose = require('mongoose');
 const User = require('./../models/userModel');
+const Tenant = require('../models/tenantModel');
 const catchAsync = require('./../utils/catchAsync');
 const factory = require('./handlerFactory');
 const { logUserAudit } = require('../utils/logUserAudit');
@@ -289,22 +290,30 @@ exports.getAllUsers = catchAsync(async (req, res, next) => {
   // Sort newest first by createdAt if present, else by _id
   pipeline.push({ $sort: { createdAt: -1, _id: -1 } });
   pipeline.push(
-    { $lookup: { from: 'tenants', localField: 'storeId', foreignField: '_id', as: 'store' } },
-    { $unwind: { path: '$store', preserveNullAndEmptyArrays: true } },
     { $project: {
         _id: 1,
         name: 1,
         email: 1,
+        phone: 1,
         role: 1,
         isActive: 1,
         createdAt: 1,
-        storeId: { _id: '$store._id', name: '$store.name' },
+        storeId: 1,
       }
     },
     { $limit: limit }
   );
 
-  const doc = await User.aggregate(pipeline);
+  // Tenants live in another database (arch-auth), so resolve names here instead of $lookup.
+  const users = await User.aggregate(pipeline);
+  const storeNames = await Tenant.namesByIds(users.map((u) => u.storeId));
+  const doc = users.map((user) => ({
+    ...user,
+    storeId: user.storeId
+      ? { _id: user.storeId, name: storeNames.get(String(user.storeId))?.name }
+      : user.storeId,
+    canEdit: canManageTarget(role, user.role),
+  }));
   res.status(200).json({ status: 'success', results: doc.length, data: { data: doc } });
 });
 
@@ -335,6 +344,17 @@ exports.updateUser = catchAsync(async (req, res, next) => {
   }
   if (isSelf && req.body.isActive === false) {
     return next(new AppError('You cannot deactivate your own account here', 403));
+  }
+
+  const nextRole = req.body.role ?? existing.role;
+  if (!isStoreless(nextRole) && Object.prototype.hasOwnProperty.call(req.body, 'storeId')) {
+    const storeId = idOf(req.body.storeId);
+    if (
+      storeId !== idOf(existing.storeId) &&
+      (!mongoose.Types.ObjectId.isValid(storeId) || !(await Tenant.exists({ _id: storeId })))
+    ) {
+      return next(new AppError('Select a valid shop for this user', 400));
+    }
   }
 
   const wasActive = existing.isActive !== false; // treat undefined as active

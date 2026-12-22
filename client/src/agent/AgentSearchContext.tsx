@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { useAuth } from '../auth/AuthContext';
 
@@ -111,7 +111,7 @@ export function AgentSearchProvider({ children }: { children: ReactNode }) {
   const identityKey = `${user?._id || 'anonymous'}:${selectedTenantId || 'default'}`;
   const previousIdentityKey = useRef(identityKey);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (previousIdentityKey.current === identityKey) return;
     previousIdentityKey.current = identityKey;
     setSearchMode('phone');

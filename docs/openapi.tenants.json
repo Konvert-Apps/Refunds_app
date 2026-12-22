@@ -2,11 +2,11 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Refunds API - Tenants",
-    "version": "1.0.0",
-    "description": "Comprehensive documentation for Tenant CRUD endpoints."
+    "version": "2.0.0",
+    "description": "Read-only list of tenants (brands/shops). Tenants are owned by the pipeline and read from arch-auth.pipelinecreds; only brands with is_active true/1 are returned. Credentials are never serialised."
   },
   "servers": [{ "url": "http://localhost:6001" }],
-  "tags": [ { "name": "Tenants", "description": "Tenant management (admins)" } ],
+  "tags": [ { "name": "Tenants", "description": "Active brands (global_admin, platform_admin)" } ],
   "components": {
     "securitySchemes": { "bearerAuth": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT" } },
     "schemas": {
@@ -17,54 +17,13 @@
       "Tenant": {
         "type": "object",
         "properties": {
-          "_id": { "type": "string" },
-          "name": { "type": "string" },
-          "shopDomain": { "type": "string" },
-          "apiVersion": { "type": "string", "default": "2025-07" },
-          "apiKey": { "type": "string" },
-          "accessToken": { "type": "string", "description": "Stored encrypted; getter decrypts in JSON" },
-          "apiSecret": { "type": "string", "description": "Stored encrypted; getter decrypts in JSON" },
-          "settings": {
-            "type": "object",
-            "properties": {
-              "refundRules": { "type": "object" },
-              "cashbackRules": { "type": "object" }
-            }
-          },
-          "createdAt": { "type": "string", "format": "date-time" },
-          "updatedAt": { "type": "string", "format": "date-time" }
-        },
-        "required": ["name", "shopDomain", "apiKey", "accessToken", "apiSecret"]
-      },
-      "TenantCreateRequest": {
-        "type": "object",
-        "required": ["name", "shopDomain", "apiKey", "accessToken", "apiSecret"],
-        "properties": {
-          "name": { "type": "string" },
-          "shopDomain": { "type": "string", "example": "example.myshopify.com" },
-          "apiVersion": { "type": "string", "default": "2025-07" },
-          "apiKey": { "type": "string" },
-          "accessToken": { "type": "string" },
-          "apiSecret": { "type": "string" },
-          "settings": {
-            "type": "object",
-            "properties": {
-              "refundRules": { "type": "object" },
-              "cashbackRules": { "type": "object" }
-            }
-          }
-        }
-      },
-      "TenantUpdateRequest": {
-        "type": "object",
-        "properties": {
-          "name": { "type": "string" },
-          "shopDomain": { "type": "string" },
-          "apiVersion": { "type": "string" },
-          "apiKey": { "type": "string" },
-          "accessToken": { "type": "string" },
-          "apiSecret": { "type": "string" },
-          "settings": { "type": "object" }
+          "_id": { "type": "string", "description": "pipelinecreds _id" },
+          "name": { "type": "string", "description": "brand_name" },
+          "shopDomain": { "type": "string", "description": "shop_name (bare subdomain)" },
+          "apiVersion": { "type": "string", "description": "api_version" },
+          "currency": { "type": "string" },
+          "timezone": { "type": "string", "description": "store_timezone" },
+          "brandTag": { "type": "string" }
         }
       },
       "TenantDocResponse": {
@@ -89,26 +48,12 @@
       "get": {
         "security": [{ "bearerAuth": [] }],
         "tags": ["Tenants"],
-        "summary": "List tenants (global_admin, platform_admin)",
+        "summary": "List active tenants, sorted by name (manageTenants capability)",
         "parameters": [
-          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
-          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 100 } },
-          { "name": "sort", "in": "query", "schema": { "type": "string", "example": "-createdAt" } },
-          { "name": "fields", "in": "query", "schema": { "type": "string", "example": "name,shopDomain,apiVersion" } }
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 200, "maximum": 500 } }
         ],
         "responses": {
           "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantListResponse" } } } },
-          "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
-        }
-      },
-      "post": {
-        "security": [{ "bearerAuth": [] }],
-        "tags": ["Tenants"],
-        "summary": "Create tenant (global_admin, platform_admin)",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantCreateRequest" } } } },
-        "responses": {
-          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantDocResponse" } } } },
-          "400": { "description": "Validation error", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
@@ -117,35 +62,12 @@
       "get": {
         "security": [{ "bearerAuth": [] }],
         "tags": ["Tenants"],
-        "summary": "Get tenant (global_admin, platform_admin)",
+        "summary": "Get an active tenant (manageTenants capability)",
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "responses": {
           "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantDocResponse" } } } },
           "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "404": { "description": "Not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
-        }
-      },
-      "patch": {
-        "security": [{ "bearerAuth": [] }],
-        "tags": ["Tenants"],
-        "summary": "Update tenant (global_admin, platform_admin)",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantUpdateRequest" } } } },
-        "responses": {
-          "200": { "description": "Updated", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TenantDocResponse" } } } },
-          "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "404": { "description": "Not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
-        }
-      },
-      "delete": {
-        "security": [{ "bearerAuth": [] }],
-        "tags": ["Tenants"],
-        "summary": "Delete tenant (global_admin, platform_admin)",
-        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": {
-          "204": { "description": "Deleted" },
-          "403": { "description": "Forbidden", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "404": { "description": "Not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "404": { "description": "Not found or inactive", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     }

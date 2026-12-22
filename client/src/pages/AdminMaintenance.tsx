@@ -3,6 +3,7 @@ import { Box, Card, Text, BlockStack, InlineGrid, InlineStack, TextField, Button
 import api from '../apiClient';
 import { useAuth } from '../auth/AuthContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { PageHeading } from '../components/PageHeading';
 
 export default function AdminMaintenance() {
   const { can } = useAuth();
@@ -74,12 +75,7 @@ export default function AdminMaintenance() {
 
   return (
     <Box>
-      <Box paddingBlockEnd="400">
-        <BlockStack gap="200">
-          <Text as="h1" variant="headingLg">Maintenance</Text>
-          <Text as="p" tone="subdued">Delete audit and refund logs (platform admin only)</Text>
-        </BlockStack>
-      </Box>
+      <PageHeading title="Maintenance" description="Remove audit or refund logs by shop and date range." />
 
       {msg && (
         <Box paddingBlockEnd="400">
@@ -89,51 +85,47 @@ export default function AdminMaintenance() {
         </Box>
       )}
 
-      <InlineGrid columns={{ xs: 1, md: 2 }} gap="400" alignItems="start">
+      <BlockStack gap="400">
+        <Card>
+          <BlockStack gap="300">
+            <Text as="h2" variant="headingMd">Date range</Text>
+            <Text as="p" tone="subdued">These dates apply to both types of logs. Choose the shop in the header.</Text>
+            <InlineStack gap="300">
+              <TextField label="From" type="date" value={from} onChange={setFrom} autoComplete="off" />
+              <TextField label="To" type="date" value={to} onChange={setTo} autoComplete="off" />
+            </InlineStack>
+          </BlockStack>
+        </Card>
+        <InlineGrid columns={{ xs: 1, md: 2 }} gap="400" alignItems="start">
         <Card>
           <BlockStack gap="400">
             <BlockStack gap="200">
-              <Text as="h3" variant="headingMd">User Audit Logs</Text>
-              <Text as="p" tone="subdued">Delete by tenant (header) and/or date range</Text>
+              <Text as="h2" variant="headingMd">User audit logs</Text>
+              <Text as="p" tone="subdued">Permanently remove matching account and administrative activity records.</Text>
             </BlockStack>
             
             <InlineStack gap="300" blockAlign="end" wrap>
-              <Box minWidth="140px">
-                <TextField label="From" type="date" value={from} onChange={setFrom} autoComplete="off" />
-              </Box>
-              <Box minWidth="140px">
-                <TextField label="To" type="date" value={to} onChange={setTo} autoComplete="off" />
-              </Box>
               <Button tone="critical" disabled={!isPlatformAdmin || loadingAudit} loading={loadingAudit} onClick={() => confirmAnd(deleteAudits, 'user audit logs')}>
-                Delete Logs
+                Delete audit logs
               </Button>
             </InlineStack>
 
-            <Text as="p" variant="bodySm" tone="subdued">
-              To delete across all tenants, select "All tenants" in the header.
-            </Text>
           </BlockStack>
         </Card>
 
         <Card>
           <BlockStack gap="400">
             <BlockStack gap="200">
-              <Text as="h3" variant="headingMd">Refund Logs</Text>
-              <Text as="p" tone="subdued">Delete by tenant (header), date range, and/or customer mobile</Text>
+              <Text as="h2" variant="headingMd">Refund logs</Text>
+              <Text as="p" tone="subdued">Permanently remove matching refund activity records.</Text>
             </BlockStack>
             
             <InlineStack gap="300" blockAlign="end" wrap>
               <Box minWidth="140px">
-                <TextField label="From" type="date" value={from} onChange={setFrom} autoComplete="off" />
-              </Box>
-              <Box minWidth="140px">
-                <TextField label="To" type="date" value={to} onChange={setTo} autoComplete="off" />
-              </Box>
-              <Box minWidth="140px">
-                <TextField label="Customer mobile" placeholder="e.g. 9876543210..." value={phone} onChange={setPhone} autoComplete="off" />
+                <TextField label="Customer phone (optional)" type="tel" value={phone} onChange={setPhone} autoComplete="off" />
               </Box>
               <Button tone="critical" disabled={!isPlatformAdmin || loadingRefund} loading={loadingRefund} onClick={() => confirmAnd(deleteRefunds, 'refund logs')}>
-                Delete Logs
+                Delete refund logs
               </Button>
             </InlineStack>
 
@@ -142,7 +134,8 @@ export default function AdminMaintenance() {
             </Text>
           </BlockStack>
         </Card>
-      </InlineGrid>
+        </InlineGrid>
+      </BlockStack>
 
       <ConfirmDialog
         open={!!pending}

@@ -1,4 +1,5 @@
 const UserAudit = require('../models/userAuditModel');
+const Tenant = require('../models/tenantModel');
 const catchAsync = require('./../utils/catchAsync');
 
 // Roles that are allowed to see every store, and therefore also the
@@ -65,7 +66,7 @@ exports.listAudits = catchAsync(async (req, res, next) => {
     .limit(l)
     .populate({ path: 'actor', select: 'name email role', options: { includeInactive: true } })
     .populate({ path: 'targetUser', select: 'name email role', options: { includeInactive: true } })
-    .populate({ path: 'tenant', select: 'name' });
+    .populate({ path: 'tenant', select: 'brand_name', model: Tenant });
 
   const [items, total] = await Promise.all([
     query,

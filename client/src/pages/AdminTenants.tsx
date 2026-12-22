@@ -1,71 +1,69 @@
-import { useState } from 'react';
-import { Box, Card, Text, BlockStack, InlineGrid, TextField, Button, Banner } from '@shopify/polaris';
+import { useEffect, useState } from 'react';
+import { Banner, Card, IndexTable, Text } from '@shopify/polaris';
+import type { AxiosError } from 'axios';
 import api from '../apiClient';
+import { PageHeading } from '../components/PageHeading';
+
+type Tenant = {
+  _id: string;
+  name: string;
+  shopDomain?: string;
+  apiVersion?: string;
+  currency?: string;
+  timezone?: string;
+};
 
 export default function AdminTenants() {
-  const [name, setName] = useState('');
-  const [shopDomain, setShopDomain] = useState('');
-  const [apiVersion, setApiVersion] = useState('2025-07');
-  const [apiKey, setApiKey] = useState('');
-  const [accessToken, setAccessToken] = useState('');
-  const [apiSecret, setApiSecret] = useState('');
-  const [msg, setMsg] = useState<{type:'success'|'error', text:string}|null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [tenants, setTenants] = useState<Tenant[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  async function onCreate(e: React.FormEvent) {
-    if (e) e.preventDefault();
-    setSubmitting(true);
-    setMsg(null);
-    try {
-      await api.post('/tenants', { name, shopDomain, apiVersion, apiKey, accessToken, apiSecret });
-      setMsg({ type: 'success', text: 'Tenant created.' });
-      setName(''); setShopDomain(''); setApiKey(''); setAccessToken(''); setApiSecret('');
-    } catch (e:any) {
-      setMsg({ type: 'error', text: e?.response?.data?.error || 'Failed to create tenant' });
-    } finally {
-      setSubmitting(false);
-    }
-  }
+  useEffect(() => {
+    let mounted = true;
+    api
+      .get<{ data: { data: Tenant[] } }>('/tenants', { params: { limit: 500 } })
+      .then((res) => mounted && setTenants(res.data?.data?.data || []))
+      .catch((e: AxiosError<{ error?: string }>) => {
+        if (!mounted) return;
+        setTenants([]);
+        setError(e.response?.data?.error || 'Failed to load tenants');
+      });
+    return () => { mounted = false; };
+  }, []);
 
   return (
-    <Box>
-      <Box paddingBlockEnd="400">
-        <Text as="h1" variant="headingLg">Create Tenant</Text>
-        <Text as="p" tone="subdued">Register a new merchant/shop into the platform</Text>
-      </Box>
-
-      <Card>
-        <Box padding="400">
-          <form onSubmit={onCreate}>
-            <BlockStack gap="500">
-              {msg && <Banner tone={msg.type === 'error' ? 'critical' : 'success'}>{msg.text}</Banner>}
-              
-              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="400">
-                <TextField label="Name *" value={name} onChange={setName} autoComplete="off" />
-                <TextField label="Shop Domain *" value={shopDomain} onChange={setShopDomain} placeholder="example.myshopify.com" autoComplete="off" />
-              </InlineGrid>
-
-              
-              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="400">
-                <TextField label="API Version" value={apiVersion} onChange={setApiVersion} autoComplete="off" />
-                <TextField label="API Key *" value={apiKey} onChange={setApiKey} autoComplete="off" />
-              </InlineGrid>
-
-              
-              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="400">
-                <TextField label="Access Token *" value={accessToken} onChange={setAccessToken} autoComplete="off" />
-                <TextField label="API Secret *" value={apiSecret} onChange={setApiSecret} autoComplete="off" />
-              </InlineGrid>
-
-              
-              <Box>
-                <Button submit variant="primary" loading={submitting}>Create Tenant</Button>
-              </Box>
-            </BlockStack>
-          </form>
-        </Box>
+    <div className="page-form">
+      <PageHeading title="Tenants" description="Active brands, managed in the pipeline. This list is read-only." />
+      <Card padding="0">
+        {error && <Banner tone="critical">{error}</Banner>}
+        <IndexTable
+          resourceName={{ singular: 'tenant', plural: 'tenants' }}
+          itemCount={tenants?.length || 0}
+          loading={tenants === null}
+          selectable={false}
+          headings={[
+            { title: 'Brand' },
+            { title: 'Shop domain' },
+            { title: 'API version' },
+            { title: 'Currency' },
+            { title: 'Time zone' },
+          ]}
+        >
+          {(tenants || []).map((t, i) => (
+            <IndexTable.Row id={t._id} key={t._id} position={i}>
+              <IndexTable.Cell><Text as="span" fontWeight="semibold">{t.name}</Text></IndexTable.Cell>
+              <IndexTable.Cell>{t.shopDomain ? `${t.shopDomain}.myshopify.com` : '—'}</IndexTable.Cell>
+              <IndexTable.Cell>{t.apiVersion || '—'}</IndexTable.Cell>
+              <IndexTable.Cell>{t.currency || '—'}</IndexTable.Cell>
+              <IndexTable.Cell>{t.timezone || '—'}</IndexTable.Cell>
+            </IndexTable.Row>
+          ))}
+        </IndexTable>
+        {tenants && tenants.length === 0 && !error && (
+          <div style={{ padding: 24, textAlign: 'center' }}>
+            <Text as="p" tone="subdued">No active brands.</Text>
+          </div>
+        )}
       </Card>
-    </Box>
+    </div>
   );
 }
-

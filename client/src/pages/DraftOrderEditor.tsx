@@ -6,7 +6,6 @@ import {
   Card,
   BlockStack,
   InlineStack,
-  Box,
   Text,
   Button,
   Banner,
@@ -23,6 +22,7 @@ import {
 import { ImageIcon, MinusIcon, PlusIcon, XIcon } from '@shopify/polaris-icons';
 import { toast } from 'sonner';
 import api from '../apiClient';
+import { SELECT_TENANT_MESSAGE, useAuth } from '../auth/AuthContext';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { TimelineList } from '../components/TimelineEvents';
 import { CustomItemModal, CustomerPickerModal, ProductPickerModal } from '../components/DraftOrderPickers';
@@ -111,6 +111,20 @@ function lineTotal(line: EditorLine, currency: string): Money | null {
 }
 
 export default function DraftOrderEditor() {
+  const { specificTenantId } = useAuth();
+  const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
+  if (!specificTenantId) {
+    return (
+      <Page title="Draft order" backAction={{ content: 'Draft orders', onAction: () => navigate('/draft-orders') }}>
+        <Banner tone="info">{SELECT_TENANT_MESSAGE}</Banner>
+      </Page>
+    );
+  }
+  return <DraftOrderForm key={`${specificTenantId}:${id || 'new'}`} />;
+}
+
+function DraftOrderForm() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const isNew = !id || id === 'new';
@@ -440,27 +454,11 @@ export default function DraftOrderEditor() {
           : undefined
       }
     >
-      {/* Unsaved changes bar, like Shopify's */}
       {dirty && !readOnly && (
-        <div style={{ position: 'sticky', top: 8, zIndex: 20, display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 12,
-              background: '#1a1a1a',
-              color: '#fff',
-              borderRadius: 999,
-              padding: '6px 8px 6px 18px',
-              boxShadow: '0 4px 12px rgba(0,0,0,.25)',
-            }}
-          >
-            <span style={{ fontSize: 13, fontWeight: 600 }}>Unsaved changes</span>
-            <Button size="slim" onClick={discard} disabled={saving}>Discard</Button>
-            <Button size="slim" variant="primary" onClick={save} loading={saving} disabled={!hasLines}>
-              Save
-            </Button>
-          </div>
+        <div className="draft-save-bar">
+          <Text as="span" fontWeight="semibold">Unsaved changes</Text>
+          <Button size="slim" onClick={discard} disabled={saving}>Discard</Button>
+          <Button size="slim" variant="primary" onClick={save} loading={saving} disabled={!hasLines}>Save draft</Button>
         </div>
       )}
 
@@ -493,20 +491,15 @@ export default function DraftOrderEditor() {
                 </InlineStack>
 
                 {!hasLines ? (
-                  <Box padding="600" borderWidth="025" borderColor="border" borderRadius="300">
-                    <InlineStack gap="200" align="center">
-                      <Button onClick={() => setProductsOpen(true)} disabled={readOnly}>Add product</Button>
-                      <Button onClick={() => setCustomOpen(true)} disabled={readOnly}>Custom item</Button>
-                    </InlineStack>
-                  </Box>
+                  <Text as="p" tone="subdued">No products added yet.</Text>
                 ) : (
                   <BlockStack gap="300">
                     {form.lines.map((line, index) => (
                       <BlockStack key={line.key} gap="300">
                         {index > 0 && <Divider />}
-                        <InlineStack gap="300" wrap={false} blockAlign="center">
+                        <div className="draft-item-row">
                           <Thumbnail size="small" source={line.imageUrl || ImageIcon} alt={line.title} />
-                          <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="draft-item-title">
                             <BlockStack gap="050">
                               <Text as="span" fontWeight="semibold">{line.title}</Text>
                               {line.variantTitle && (
@@ -517,7 +510,7 @@ export default function DraftOrderEditor() {
                             </BlockStack>
                           </div>
 
-                          <div style={{ width: 110 }}>
+                          <div>
                             {line.variantId || readOnly ? (
                               <Text as="span" alignment="end">{money({ amount: line.price, currencyCode: currency })}</Text>
                             ) : (
@@ -553,7 +546,7 @@ export default function DraftOrderEditor() {
                             />
                           </InlineStack>
 
-                          <div style={{ minWidth: 90, textAlign: 'right' }}>
+                          <div className="draft-item-total">
                             <Text as="span">{money(lineTotal(line, currency))}</Text>
                           </div>
                           {!readOnly && (
@@ -564,7 +557,7 @@ export default function DraftOrderEditor() {
                               onClick={() => removeLine(line.key)}
                             />
                           )}
-                        </InlineStack>
+                        </div>
                       </BlockStack>
                     ))}
                   </BlockStack>

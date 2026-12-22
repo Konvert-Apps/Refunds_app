@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Box, Card, Text, BlockStack, InlineStack, TextField, Button, Banner, IndexTable, Pagination, Icon, Badge, Tooltip } from '@shopify/polaris';
 import { CustomSelect } from '../components/CustomSelect';
+import { PageHeading } from '../components/PageHeading';
 import { SearchIcon, ExportIcon } from '@shopify/polaris-icons';
 import { toast } from 'sonner';
 import api from '../apiClient';
@@ -199,20 +200,15 @@ export default function AdminActivity() {
 
   return (
     <Box>
-      <Box paddingBlockEnd="400">
-        <Text as="h1" variant="headingLg">Activity Logs</Text>
-      </Box>
+      <PageHeading title="Refund activity" description="Review completed refunds and export the filtered results." />
 
       <BlockStack gap="400">
         <Card>
           <BlockStack gap="300">
             {error && <Banner tone="critical" onDismiss={() => setError(null)}>{error}</Banner>}
-            <form onSubmit={(e) => { e.preventDefault(); applyFilters(); }}>
-              <InlineStack gap="300" blockAlign="center" wrap>
-                <Box minWidth="280px">
+            <form className="activity-filters" onSubmit={(e) => { e.preventDefault(); applyFilters(); }}>
                   <TextField
-                    label="Search"
-                    labelHidden
+                    label="Search refunds"
                     prefix={<Icon source={SearchIcon} tone="subdued" />}
                     placeholder="Search name, phone, email or order ID"
                     value={draft.q}
@@ -221,22 +217,16 @@ export default function AdminActivity() {
                     clearButton
                     onClearButtonClick={() => setField('q')('')}
                   />
-                </Box>
-                <Box minWidth="150px">
-                  <TextField label="From date" labelHidden type="date" value={draft.from} onChange={setField('from')} autoComplete="off" max={draft.to || undefined} />
-                </Box>
-                <Box minWidth="150px">
-                  <TextField label="To date" labelHidden type="date" value={draft.to} onChange={setField('to')} autoComplete="off" min={draft.from || undefined} />
-                </Box>
-                <Box minWidth="150px">
-                  <CustomSelect options={shopOptions} value={draft.shop} onChange={setField('shop')} disabled={loadingFilterOptions || !canSwitchShop} placeholder="Select Shop" />
-                </Box>
-                <Box minWidth="150px">
-                  <CustomSelect options={agentOptions} value={draft.agent} onChange={setField('agent')} disabled={loadingFilterOptions} placeholder="Agent" />
-                </Box>
-                <Button submit variant="primary" disabled={loading}>Search</Button>
-                <Button onClick={clearFilters} disabled={loading}>Clear</Button>
-              </InlineStack>
+              <TextField label="From date" type="date" value={draft.from} onChange={setField('from')} autoComplete="off" max={draft.to || undefined} />
+              <TextField label="To date" type="date" value={draft.to} onChange={setField('to')} autoComplete="off" min={draft.from || undefined} />
+              {canSwitchShop && <CustomSelect label="Shop" options={shopOptions} value={draft.shop} onChange={setField('shop')} disabled={loadingFilterOptions} placeholder="Select shop" />}
+              <CustomSelect label="Agent" options={agentOptions} value={draft.agent} onChange={setField('agent')} disabled={loadingFilterOptions} placeholder="Select agent" />
+              <div className="activity-filter-actions">
+                <InlineStack gap="200">
+                  <Button submit variant="primary" disabled={loading}>Apply filters</Button>
+                  <Button variant="tertiary" onClick={clearFilters} disabled={loading}>Clear</Button>
+                </InlineStack>
+              </div>
             </form>
           </BlockStack>
         </Card>
@@ -244,7 +234,7 @@ export default function AdminActivity() {
         <Card padding="0">
           <Box padding="400" borderBlockEndWidth="100" borderColor="border">
             <InlineStack align="space-between" blockAlign="center">
-              <Text as="h3" variant="headingMd">Results{rows ? ` (${total.toLocaleString('en-IN')})` : ''}</Text>
+              <Text as="h2" variant="headingMd">Refunds{rows ? ` (${total.toLocaleString('en-IN')})` : ''}</Text>
               <Tooltip content="Downloads every row matching the filters currently applied (not just this page).">
                 <Button icon={ExportIcon} onClick={exportCsv} loading={exporting} disabled={loading || total === 0}>Export CSV</Button>
               </Tooltip>

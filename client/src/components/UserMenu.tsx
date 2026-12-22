@@ -1,14 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Button, Popover, ActionList, Text, InlineStack, Icon } from '@shopify/polaris';
-import { 
-  PersonFilledIcon, 
-  ShieldCheckMarkIcon, 
-  PersonIcon, 
-  ProfileIcon,
-  SearchIcon
-} from '@shopify/polaris-icons';
+import { Button, Popover, ActionList, Icon } from '@shopify/polaris';
+import { ChevronDownIcon, PersonIcon } from '@shopify/polaris-icons';
 import api, { setTenantHeader } from '../apiClient';
 import { useAuth } from '../auth/AuthContext';
+import { roleLabel } from '../auth/roles';
 import { ConfirmDialog } from './ConfirmDialog';
 
 export default function UserMenu() {
@@ -81,43 +76,15 @@ export default function UserMenu() {
     );
   }
 
-  const roleKey = (user as any).role || (Array.isArray((user as any).roles) ? (user as any).roles[0] : null);
-  
-  // Mapping roles to Names and Icons
-  const roleConfig: Record<string, { label: string; icon: any; color: string }> = {
-    global_admin: { label: 'Global Admin', icon: ShieldCheckMarkIcon, color: '#9c6ade' },
-    brand_admin: { label: 'Brand Admin', icon: PersonFilledIcon, color: '#008060' },
-    brand_user: { label: 'Brand User', icon: PersonIcon, color: '#458fff' },
-    brand_viewer: { label: 'Brand Viewer', icon: ProfileIcon, color: '#6d7175' },
-    // Deprecated roles: existing users keep them
-    platform_admin: { label: 'Platform Admin', icon: ShieldCheckMarkIcon, color: '#9c6ade' },
-    super_admin: { label: 'Super Admin', icon: PersonFilledIcon, color: '#008060' },
-    user_admin: { label: 'User Admin', icon: PersonIcon, color: '#458fff' },
-    refund_agent: { label: 'Refund Agent', icon: ProfileIcon, color: '#6d7175' },
-    agent: { label: 'Agent', icon: ProfileIcon, color: '#6d7175' }
-  };
-
-  const currentRole = roleConfig[roleKey] || { label: roleKey || 'User', icon: SearchIcon, color: '#6d7175' };
+  const role = roleLabel(user.role);
+  const accountName = user.name || role;
 
   const activator = (
-    <div onClick={toggleActive} style={{ cursor: 'pointer' }}>
-      <InlineStack gap="200" align="center" blockAlign="center">
-        <div style={{ 
-          backgroundColor: currentRole.color, 
-          padding: '6px', 
-          borderRadius: '8px', 
-          display: 'flex', 
-          alignItems: 'center', 
-          justifyContent: 'center',
-          color: 'white'
-        }}>
-          <Icon source={currentRole.icon} tone="inherit" />
-        </div>
-        <Text as="span" variant="bodyMd" fontWeight="semibold">
-          {currentRole.label}
-        </Text>
-      </InlineStack>
-    </div>
+    <button type="button" className="portal-account" aria-label={`Account menu for ${accountName}`} title={role} onClick={toggleActive}>
+      <span className="portal-account-avatar"><Icon source={PersonIcon} /></span>
+      <span className="portal-account-name">{accountName}</span>
+      <span className="portal-account-chevron"><Icon source={ChevronDownIcon} /></span>
+    </button>
   );
 
   const actions = [
@@ -137,7 +104,7 @@ export default function UserMenu() {
       <Popover
         active={active}
         activator={activator}
-        onClose={toggleActive}
+        onClose={() => setActive(false)}
         autofocusTarget="none"
       >
         <ActionList items={actions} />

@@ -9,6 +9,7 @@ interface Option {
 
 interface CustomSelectProps {
   label?: string;
+  accessibleLabel?: string;
   options: Option[];
   value: string;
   onChange: (value: string) => void;
@@ -19,6 +20,7 @@ interface CustomSelectProps {
 
 export const CustomSelect = ({ 
   label, 
+  accessibleLabel = label,
   options, 
   value, 
   onChange, 
@@ -53,37 +55,14 @@ export const CustomSelect = ({
     <UnstyledButton 
       onClick={toggleActive} 
       disabled={disabled}
-      style={{
-        width: fullWidth ? '100%' : 'auto',
-        textAlign: 'left',
-        cursor: disabled ? 'default' : 'pointer',
-        border: 'none',
-        outline: 'none',
-        background: 'none',
-        padding: 0
-      }}
+      className="portal-select-button"
+      accessibilityLabel={accessibleLabel ? `${accessibleLabel}: ${selectedOption?.label || placeholder}` : undefined}
     >
-      <div
-        style={{
-          padding: '6px 12px',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '8px',
-          background: '#ffffff',
-          border: '1px solid #e1e3e5',
-          borderRadius: '8px',
-          boxShadow: '0 1px 2px rgba(0,0,0,0.05)'
-        }}
-      >
+      <div className="portal-select-value">
         <Text as="span" variant="bodyMd" tone={!selectedOption ? 'subdued' : undefined}>
-          <span style={{ whiteSpace: 'nowrap' }}>
-            {selectedOption ? selectedOption.label : placeholder}
-          </span>
+          {selectedOption ? selectedOption.label : placeholder}
         </Text>
-        <div style={{ opacity: disabled ? 0.4 : 0.8, marginLeft: '8px', display: 'flex' }}>
-          <Icon source={ChevronDownIcon} tone="subdued" />
-        </div>
+        <Icon source={ChevronDownIcon} tone="subdued" />
       </div>
     </UnstyledButton>
   );
@@ -96,9 +75,9 @@ export const CustomSelect = ({
         </Box>
       )}
       <Popover
-        active={active}
+        active={active && !disabled}
         activator={activator}
-        onClose={toggleActive}
+        onClose={() => setActive(false)}
         fullWidth={fullWidth}
         autofocusTarget="none"
       >

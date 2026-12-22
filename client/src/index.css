@@ -1,14 +1,186 @@
-html, body, #root {
-  height: 100%;
+﻿:root {
+  --ink: #172521;
+  --muted: #52635d;
+  --canvas: #f3f6f4;
+  --surface: #fff;
+  --border: #dce5e0;
+  --accent: #205942;
+  --accent-hover: #174632;
+  --accent-soft: #e9f3eb;
+  --sidebar: #13241f;
+  --sidebar-width: 220px;
+  --header-height: 68px;
 }
 
-/* Keep things minimal; let MUI Theme control colors/typography */
-body {
-  margin: 0;
-  min-width: 320px;
-  background: #f7f8fa;
+html, body, #root { min-height: 100%; }
+body { margin: 0; min-width: 320px; background: var(--canvas); color: var(--ink); }
+a { text-decoration: none; }
+
+.portal {
+  display: grid;
+  grid-template: 'sidebar header' var(--header-height) 'sidebar main' minmax(0, 1fr) / var(--sidebar-width) minmax(0, 1fr);
+  min-height: 100dvh;
+  background: var(--canvas);
 }
 
-a {
-  text-decoration: none;
+.portal--login { grid-template: 'header' var(--header-height) 'main' minmax(0, 1fr) / minmax(0, 1fr); }
+.portal-header {
+  grid-area: header;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-inline: clamp(16px, 3vw, 36px);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 25;
+}
+.portal-header-start, .portal-header-end { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.portal-header-end { flex: none; }
+.portal-logo { width: 112px; height: 34px; overflow: hidden; position: relative; background: #fff; flex: none; }
+.portal-logo img { position: absolute; width: 165px; max-width: none; height: auto; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.portal-tenant { width: min(195px, 25vw); min-width: 0; }
+.portal-tenant-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.portal-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 5px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  cursor: pointer;
+  color: var(--ink);
+}
+.portal-account:hover { background: var(--canvas); border-color: var(--border); }
+.portal-account-avatar {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex: none;
+}
+.portal-account-avatar svg { fill: currentColor; }
+.portal-account-chevron .Polaris-Icon { width: 14px; height: 14px; }
+.portal-account-name { max-width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 650; }
+.portal-menu-button { display: none; }
+.portal-sidebar {
+  grid-area: sidebar;
+  background: var(--sidebar);
+  color: #f4f8f5;
+  height: 100dvh;
+  overflow-y: auto;
+  position: sticky;
+  top: 0;
+  padding: 0 14px 20px;
+}
+.portal-home { display: flex; align-items: center; gap: 10px; padding: 0 8px; height: var(--header-height); color: inherit; font-size: 16px; font-weight: 700; letter-spacing: -.02em; }
+.portal-home-icon { display: block; width: 36px; height: 36px; flex: none; overflow: hidden; border-radius: 9px; background: #101512; }
+.portal-home-icon img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 43%; transform: scale(1.85); }
+.portal-navigation { display: grid; gap: 5px; padding-top: 17px; border-top: 1px solid #30413a; }
+.portal-navigation a { min-height: 42px; padding: 10px 12px; display: flex; align-items: center; gap: 10px; border-radius: 8px; color: #c6d4cc; font-size: 14px; font-weight: 550; }
+.portal-navigation a .Polaris-Icon { margin: 0; }
+.portal-navigation a svg { fill: currentColor; }
+.portal-navigation a:hover { background: #20372e; color: #fff; }
+.portal-navigation a[aria-current='page'] { background: #294437; color: #f4fbf4; box-shadow: inset 3px 0 #b0e47e; }
+.portal-main { grid-area: main; min-width: 0; width: 100%; max-width: 1560px; margin-inline: auto; padding: clamp(20px, 3.3vw, 44px) clamp(16px, 3.4vw, 48px) 48px; }
+.skip-link { position: fixed; top: 10px; left: 12px; z-index: 200; transform: translateY(-150%); padding: 10px 14px; background: var(--surface); color: var(--ink); border-radius: 8px; }
+.skip-link:focus { transform: none; }
+.portal :where(button, a):focus-visible { outline: 2px solid #4b9571; outline-offset: 3px; }
+
+.page-heading { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 24px; }
+.page-heading h1 { margin: 0; color: var(--ink); font-size: clamp(25px, 2.5vw, 32px); line-height: 1.15; font-weight: 700; letter-spacing: -.034em; }
+.page-heading p { margin: 8px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+.page-form { max-width: 960px; }
+.portal-main .Polaris-Page, .portal-main .Polaris-Page--fullWidth { max-width: none; padding-inline: 0; }
+.portal-main .Polaris-Page-Header__TitleWrapper h1 { font-size: clamp(25px, 2.5vw, 32px); line-height: 1.15; letter-spacing: -.034em; }
+.portal-main .Polaris-Card { --p-shadow-100: 0 1px 3px #192f2210; border: 1px solid var(--border); border-radius: 12px; }
+.portal-main .Polaris-Button--variantPrimary:not(.Polaris-Button--toneCritical, .Polaris-Button--disabled) {
+  --p-color-bg-fill-brand: var(--accent);
+  --p-color-bg-fill-brand-hover: var(--accent-hover);
+  --p-color-bg-fill-brand-active: var(--accent-hover);
+  --p-color-bg-fill-brand-selected: var(--accent-hover);
+}
+.portal-main .Polaris-IndexTable__TableHeading { background: #f5f8f6; font-weight: 650; }
+.portal-select-button { appearance: none; width: 100%; padding: 0; border: 0; border-radius: 7px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.portal-select-button:disabled, .portal-select-button[aria-disabled='true'] { cursor: default; }
+.portal-select-value { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; min-height: 34px; background: var(--surface); border: 1px solid #c8d4ce; border-radius: 7px; }
+.portal-select-value > span:first-child { display: block; flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.portal-select-value .Polaris-Icon { margin: 0; width: 16px; height: 16px; flex: none; }
+.portal-select-button:hover:not(:disabled, [aria-disabled='true']) .portal-select-value { border-color: #829b8d; background: #f9fbf9; }
+.portal-select-button:disabled .portal-select-value, .portal-select-button[aria-disabled='true'] .portal-select-value { background: #f3f5f4; color: var(--muted); }
+
+.refund-search-form { display: grid; grid-template-columns: minmax(132px, 170px) minmax(0, 1fr) auto; align-items: end; gap: 12px; max-width: 850px; }
+.refund-search-form > button { min-height: 34px; min-width: 82px; }
+.refund-results { overflow: hidden; }
+.refund-tabs { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
+.refund-tabs button { display: flex; align-items: center; gap: 7px; padding: 7px 11px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; font-weight: 650; cursor: pointer; }
+.refund-tabs button:hover { background: var(--canvas); }
+.refund-tabs button[aria-pressed='true'] { color: var(--accent); background: var(--accent-soft); }
+.refund-tabs .Polaris-Icon { margin: 0; width: 16px; height: 16px; }
+.refund-tabs svg { fill: currentColor; }
+.portal-empty { display: grid; justify-items: center; text-align: center; gap: 8px; padding: 42px 20px; }
+.portal-empty-icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; color: var(--accent); background: var(--accent-soft); margin-bottom: 3px; }
+.portal-empty-icon svg { fill: currentColor; }
+.portal-empty p { max-width: 380px; color: var(--muted); margin: 0; }
+.order-id-button { color: var(--accent); text-align: left; }
+.order-id-button:hover { text-decoration: underline; }
+.reason-cell { max-width: 210px; overflow: hidden; }
+.refund-cashback { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 16px; }
+.refund-cashback > div { background: var(--canvas); border-radius: 9px; padding: 15px; }
+.activity-filters { display: grid; grid-template-columns: minmax(200px, 1.5fr) repeat(4, minmax(115px, 1fr)); gap: 12px; align-items: end; }
+.activity-filter-actions { grid-column: 1 / -1; }
+.directory-filters { display: grid; grid-template-columns: minmax(170px, 2fr) repeat(3, minmax(0, 1fr)); gap: 10px; }
+.user-directory { max-height: 520px; overflow: auto; }
+.user-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(145px, 1fr) auto; align-items: center; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+.user-row:last-child { border-bottom: 0; }
+.user-row:hover { background: #f9fbfa; }
+.user-identity { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.user-identity > div { min-width: 0; overflow-wrap: anywhere; }
+.user-avatar { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; color: var(--accent); background: var(--accent-soft); }
+.user-avatar svg { fill: currentColor; }
+.draft-search-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+.draft-save-bar { position: sticky; top: calc(var(--header-height) + 8px); z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 14px; color: var(--ink); background: var(--accent-soft); border: 1px solid #bdd5c6; border-radius: 10px; }
+.draft-save-bar span:first-child { margin-right: auto; }
+.draft-item-row { display: grid; grid-template-columns: auto minmax(70px, 1fr) minmax(60px, 110px) auto minmax(60px, 90px) auto; gap: 10px; align-items: center; }
+.draft-item-title { min-width: 0; overflow-wrap: anywhere; }
+.draft-item-total { text-align: right; }
+.login-page { display: grid; place-items: start center; padding-top: clamp(36px, 10vh, 100px); }
+.login-panel { width: min(100%, 400px); }
+
+@media (max-width: 1050px) {
+  .activity-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .directory-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  :root { --header-height: 60px; }
+  .portal { grid-template: 'header' var(--header-height) 'sidebar' auto 'main' minmax(0, 1fr) / minmax(0, 1fr); }
+  .portal--login { grid-template: 'header' var(--header-height) 'main' minmax(0, 1fr) / minmax(0, 1fr); }
+  .portal-header { padding-inline: 12px; }
+  .portal-header-start, .portal-header-end { gap: 8px; }
+  .portal-menu-button { display: grid; place-items: center; width: 34px; height: 34px; flex: none; background: var(--canvas); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+  .portal-sidebar { display: none; position: static; height: auto; padding-bottom: 12px; }
+  .portal-sidebar--open { display: block; }
+  .portal-navigation { padding-top: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .portal-tenant { width: min(160px, 30vw); }
+  .portal-account-name, .portal-account-chevron, .portal-tenant-label { display: none; }
+  .portal-account { padding: 0; }
+  .portal-logo { width: 91px; height: 29px; }
+  .portal-logo img { width: 134px; }
+}
+@media (max-width: 510px) {
+  .refund-search-form { grid-template-columns: minmax(0, 1fr) auto; }
+  .refund-search-mode { grid-column: 1 / -1; }
+  .refund-cashback, .activity-filters, .directory-filters { grid-template-columns: minmax(0, 1fr); }
+  .user-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .user-row-role { grid-row: 2; grid-column: 1 / -1; padding-left: 48px; }
+  .draft-item-row { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+  .draft-item-row > :first-child { grid-column: 1; grid-row: 1; }
+  .draft-item-title { grid-row: 1; grid-column: 1 / 4; padding-inline: 38px 30px; }
+  .draft-item-row > :last-child:not(.draft-item-total) { grid-column: 3; grid-row: 1; justify-self: end; }
 }

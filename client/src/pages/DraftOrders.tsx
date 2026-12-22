@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
-  Page,
   Card,
   IndexTable,
   Text,
@@ -12,11 +11,13 @@ import {
   InlineStack,
   BlockStack,
   Box,
-  EmptyState,
+  Icon,
 } from '@shopify/polaris';
-import { SearchIcon, DeleteIcon } from '@shopify/polaris-icons';
+import { SearchIcon, DeleteIcon, OrderDraftIcon, PlusIcon } from '@shopify/polaris-icons';
 import { toast } from 'sonner';
 import api from '../apiClient';
+import { SELECT_TENANT_MESSAGE, useAuth } from '../auth/AuthContext';
+import { PageHeading } from '../components/PageHeading';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { money } from '../components/timelineUtils';
 import { statusBadge } from '../components/DraftStatusBadge';
@@ -33,6 +34,11 @@ function dateLabel(iso: string | null): string {
 }
 
 export default function DraftOrders() {
+  const { specificTenantId } = useAuth();
+  return <DraftOrdersList key={specificTenantId} hasTenant={!!specificTenantId} />;
+}
+
+function DraftOrdersList({ hasTenant }: { hasTenant: boolean }) {
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
@@ -71,8 +77,10 @@ export default function DraftOrders() {
   }, []);
 
   useEffect(() => {
+    if (!hasTenant) return;
     load(cursors[pageIndex], appliedSearch);
-  }, [load, cursors, pageIndex, appliedSearch]);
+    return () => { requestSeq.current += 1; };
+  }, [hasTenant, load, cursors, pageIndex, appliedSearch]);
 
   const runSearch = () => {
     setCursors([null]);
@@ -104,18 +112,20 @@ export default function DraftOrders() {
   };
 
   return (
-    <Page
-      title="Draft orders"
-      primaryAction={{ content: 'Create order', onAction: () => navigate('/draft-orders/new') }}
-    >
+    <>
+      <PageHeading
+        title="Draft orders"
+        description="Create and manage draft orders for the selected Shopify shop."
+        action={<Button variant="primary" icon={PlusIcon} onClick={() => navigate('/draft-orders/new')} disabled={!hasTenant}>Create order</Button>}
+      />
       <BlockStack gap="400">
-        {error && <Banner tone="critical">{error}</Banner>}
+        {!hasTenant && <Banner tone="info">{SELECT_TENANT_MESSAGE}</Banner>}
+        {hasTenant && error && <Banner tone="critical">{error}</Banner>}
 
         <Card padding="0">
-          <Box padding="300" borderBlockEndWidth="025" borderColor="border">
-            <InlineStack gap="200" blockAlign="center" wrap={false}>
-              <div style={{ flex: 1 }}>
-                <TextField
+          <Box padding="400" borderBlockEndWidth="025" borderColor="border">
+            <form className="draft-search-form" onSubmit={(event) => { event.preventDefault(); if (hasTenant) runSearch(); }}>
+              <TextField
                   label="Search draft orders"
                   labelHidden
                   autoComplete="off"
@@ -125,20 +135,18 @@ export default function DraftOrders() {
                   onChange={setSearch}
                   onClearButtonClick={() => setSearch('')}
                   clearButton
-                />
-              </div>
-              <Button onClick={runSearch}>Search</Button>
-            </InlineStack>
+                  disabled={!hasTenant}
+              />
+              <Button submit disabled={!hasTenant}>Search</Button>
+            </form>
           </Box>
 
-          {!loading && !error && drafts.length === 0 ? (
-            <EmptyState
-              heading={appliedSearch ? 'No draft orders match your search' : 'No draft orders yet'}
-              action={{ content: 'Create order', onAction: () => navigate('/draft-orders/new') }}
-              image=""
-            >
-              <p>Draft orders you create here appear in Shopify too.</p>
-            </EmptyState>
+          {hasTenant && (!loading && !error && drafts.length === 0 ? (
+            <div className="portal-empty">
+              <span className="portal-empty-icon"><Icon source={OrderDraftIcon} /></span>
+              <Text as="h2" variant="headingMd">{appliedSearch ? 'No draft orders match your search' : 'No draft orders yet'}</Text>
+              <p>{appliedSearch ? 'Try a different draft number, customer name, or email.' : 'Draft orders you create here also appear in Shopify.'}</p>
+            </div>
           ) : (
             <IndexTable
               resourceName={{ singular: 'draft order', plural: 'draft orders' }}
@@ -165,10 +173,11 @@ export default function DraftOrders() {
                   id={String(d.id)}
                   key={d.id}
                   position={index}
-                  onClick={() => navigate(`/draft-orders/${d.id}`)}
                 >
                   <IndexTable.Cell>
-                    <Text as="span" fontWeight="semibold">{d.name || `#${d.id}`}</Text>
+                    <Link className="order-id-button" to={`/draft-orders/${d.id}`}>
+                      <Text as="span" fontWeight="semibold">{d.name || `#${d.id}`}</Text>
+                    </Link>
                   </IndexTable.Cell>
                   <IndexTable.Cell>{dateLabel(d.updatedAt || d.createdAt)}</IndexTable.Cell>
                   <IndexTable.Cell>{d.customer?.name || d.email || '—'}</IndexTable.Cell>
@@ -183,21 +192,19 @@ export default function DraftOrders() {
                   </IndexTable.Cell>
                   <IndexTable.Cell>
                     {d.status !== 'COMPLETED' && (
-                      <div onClick={(e) => e.stopPropagation()}>
-                        <Button
-                          icon={DeleteIcon}
-                          variant="tertiary"
-                          tone="critical"
-                          accessibilityLabel={`Delete ${d.name || 'draft order'}`}
-                          onClick={() => setDeleteTarget(d)}
-                        />
-                      </div>
+                      <Button
+                        icon={DeleteIcon}
+                        variant="tertiary"
+                        tone="critical"
+                        accessibilityLabel={`Delete ${d.name || 'draft order'}`}
+                        onClick={() => setDeleteTarget(d)}
+                      />
                     )}
                   </IndexTable.Cell>
                 </IndexTable.Row>
               ))}
             </IndexTable>
-          )}
+          ))}
         </Card>
       </BlockStack>
 
@@ -211,6 +218,6 @@ export default function DraftOrders() {
         onConfirm={confirmDelete}
         onCancel={() => setDeleteTarget(null)}
       />
-    </Page>
+    </>
   );
 }

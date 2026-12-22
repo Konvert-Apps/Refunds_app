@@ -170,14 +170,14 @@ async function lookupNames(rows) {
   const User = require('../models/userModel');
   const tenantIds = [...new Set(rows.map((r) => idStr(r.tenant)).filter(Boolean))];
   const userIds = [...new Set(rows.map((r) => idStr(r.actor)).filter(Boolean))];
-  const [tenants, users] = await Promise.all([
-    tenantIds.length ? Tenant.find({ _id: { $in: tenantIds } }).select('name').lean() : [],
+  const [tenantsById, users] = await Promise.all([
+    Tenant.namesByIds(tenantIds),
     userIds.length
       ? User.find({ _id: { $in: userIds } }).select('name email').setOptions({ includeInactive: true }).lean()
       : [],
   ]);
   return {
-    tenantsById: new Map(tenants.map((t) => [idStr(t._id), t])),
+    tenantsById,
     usersById: new Map(users.map((u) => [idStr(u._id), u])),
   };
 }

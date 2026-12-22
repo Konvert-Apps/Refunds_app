@@ -211,6 +211,10 @@ app.set("env", process.env.NODE_ENV);
 mongoose.connect(DB, {
   maxPoolSize: 5,
 });
+
+// Tenant credentials live in arch-auth.pipelinecreds and are AES-encrypted with PASSWORD_AES_KEY.
+require("./utils/aesCbc").assertKeyConfigured();
+require("./config/archAuthDb").connectArchAuth().catch(() => {});
 mongoose.connection.on("connected", () => {
   console.log("Mongoose connected to MongoDB");
 });

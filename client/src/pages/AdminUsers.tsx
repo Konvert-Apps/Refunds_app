@@ -1,21 +1,39 @@
 import { useEffect, useRef, useState } from 'react';
-import { Box, Card, Text, BlockStack, InlineGrid, InlineStack, TextField, Button, Banner, IndexTable, Badge, ButtonGroup, Icon } from '@shopify/polaris';
+import { Box, Card, Text, BlockStack, InlineGrid, InlineStack, TextField, Button, Banner, IndexTable, Badge, ButtonGroup, Icon, Modal, Pagination } from '@shopify/polaris';
 import { CustomSelect } from '../components/CustomSelect';
-import { EditIcon, DeleteIcon, PersonIcon } from '@shopify/polaris-icons';
+import { EditIcon, DeleteIcon, PersonIcon, PlusIcon } from '@shopify/polaris-icons';
+import { isAxiosError } from 'axios';
+import { toast } from 'sonner';
 import api from '../apiClient';
 import { useAuth } from '../auth/AuthContext';
 import { isLegacyRole, roleLabel } from '../auth/roles';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { PageHeading } from '../components/PageHeading';
 
 type Role = string;
 type Tenant = { _id: string; name: string; shopDomain?: string };
+type UserRow = {
+  _id: string;
+  name: string;
+  email: string;
+  phone?: string;
+  role: Role;
+  storeId?: Partial<Tenant>;
+  canEdit: boolean;
+};
+type UserDetails = { name: string; email: string; phone: string; role: Role; storeId: string };
+
+const isStoreless = (role: Role) => role === 'global_admin' || role === 'platform_admin';
 
 export default function AdminUsers() {
-  const { user, can, isStoreLocked } = useAuth();
-  const [users, setUsers] = useState<any[]>([]);
+  const { user, setUser, can, isStoreLocked } = useAuth();
+  const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; display: string } | null>(null);
+  const [edit, setEdit] = useState<{ target: UserRow; details: UserDetails } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [loadingTenants, setLoadingTenants] = useState<boolean>(false);
   const [audits, setAudits] = useState<any[]>([]);
@@ -32,6 +50,9 @@ export default function AdminUsers() {
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const createForm = useRef<HTMLFormElement>(null);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('');
@@ -55,7 +76,7 @@ export default function AdminUsers() {
   }) => {
     try {
       setLoading(true);
-      const res = await api.get('/users', { params: { fields: 'name,email,role,storeId,isActive', ...filters } });
+      const res = await api.get('/users', { params: filters });
       setUsers(res.data?.data?.data || []);
     } catch { /* ignore */ } finally { setLoading(false); }
   };
@@ -115,12 +136,12 @@ export default function AdminUsers() {
   }, [userSearch, canManage]);
 
   const onSubmit = async (e: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setMsg(null);
-    if (!canManage) { setMsg({ type: 'error', text: 'Permission denied.' }); return; }
-    if (!name || !email || !password || !passwordConfirm) { setMsg({ type: 'error', text: 'All starred fields inclusive password confirm required.' }); return; }
-    if (role !== 'global_admin' && !isStoreLocked && !storeId) { setMsg({ type: 'error', text: 'Tenant is required for this role.' }); return; }
-    if (password !== passwordConfirm) { setMsg({ type: 'error', text: 'Passwords do not match.' }); return; }
+    e.preventDefault();
+    if (submitting || !canManage) return;
+    setCreateError(null);
+    if (!name.trim() || !email || !password || !passwordConfirm) { setCreateError('Complete the required fields.'); return; }
+    if (role !== 'global_admin' && !isStoreLocked && !storeId) { setCreateError('Select a shop for this role.'); return; }
+    if (password !== passwordConfirm) { setCreateError('Passwords do not match.'); return; }
     
     setSubmitting(true);
     try {
@@ -129,16 +150,88 @@ export default function AdminUsers() {
       
       const res = await api.post('/users', payload);
       if (res.status === 201 || res.status === 200) {
-        setMsg({ type: 'success', text: `User ${name} ${res.status === 200 ? 'restored' : 'created'}.` });
+        setCreateOpen(false);
+        toast.success(`User ${name} ${res.status === 200 ? 'restored' : 'created'}.`);
         setName(''); setEmail(''); setPhone(''); setStoreId(''); setPassword(''); setPasswordConfirm(''); setRole('brand_viewer');
         loadUsers(); loadAudits();
       }
-    } catch (e: any) { setMsg({ type: 'error', text: e?.response?.data?.message || 'Failed to create user' }); } finally { setSubmitting(false); }
+    } catch (err) {
+      setCreateError((isAxiosError(err) && err.response?.data?.message) || 'Failed to create user.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const closeCreate = () => {
+    if (submitting) return;
+    setCreateOpen(false);
+    setCreateError(null);
+    setPassword('');
+    setPasswordConfirm('');
   };
 
   const askDeleteUser = (id: string, display: string) => {
     if (!canManage || !id) return;
     setDeleteTarget({ id, display });
+  };
+
+  const openEdit = (target: UserRow) => {
+    setEditError(null);
+    setEdit({
+      target,
+      details: {
+        name: target.name,
+        email: target.email,
+        phone: target.phone || '',
+        role: target.role,
+        storeId: target.storeId?._id || '',
+      },
+    });
+  };
+
+  const updateEdit = (patch: Partial<UserDetails>) => {
+    setEdit((current) => current && { ...current, details: { ...current.details, ...patch } });
+  };
+
+  const closeEdit = () => {
+    if (!savingEdit) setEdit(null);
+  };
+
+  const saveEdit = async () => {
+    if (!edit || savingEdit) return;
+    const { target, details } = edit;
+    const name = details.name.trim();
+    const email = details.email.trim();
+    if (!name || !/^[^\s@]+@[^\s@]+$/.test(email)) {
+      setEditError('Enter a name and a valid email address.');
+      return;
+    }
+    if (!isStoreLocked && !isStoreless(details.role) && !details.storeId) {
+      setEditError('Select a shop for this user.');
+      return;
+    }
+
+    const payload: Partial<UserDetails> = { name, email, phone: details.phone.trim() };
+    if (details.role !== target.role) payload.role = details.role;
+    if (!isStoreLocked && !isStoreless(details.role) && details.storeId !== target.storeId?._id) {
+      payload.storeId = details.storeId;
+    }
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await api.patch(`/users/${target._id}`, payload);
+      const updated = res.data?.data?.data;
+      if (user && target._id === currentUserId && updated) {
+        setUser({ ...user, name: updated.name, email: updated.email, storeId: updated.storeId });
+      }
+      setEdit(null);
+      toast.success('User updated.');
+      await loadUsers();
+    } catch (err) {
+      setEditError((isAxiosError(err) && err.response?.data?.message) || 'Failed to update user.');
+    } finally {
+      setSavingEdit(false);
+    }
   };
 
   const onDeleteUser = async () => {
@@ -163,6 +256,13 @@ export default function AdminUsers() {
   ];
 
   const tenantOptions = tenants.map((t) => ({ label: t.name, value: t._id }));
+  const editRoleOptions = edit && !roleOptions.some((option) => option.value === edit.target.role)
+    ? [{ label: roleLabel(edit.target.role), value: edit.target.role }, ...roleOptions]
+    : roleOptions;
+  const currentEditShop = edit?.target.storeId;
+  const editTenantOptions = currentEditShop?._id && !tenantOptions.some((option) => option.value === currentEditShop._id)
+    ? [{ label: currentEditShop.name || currentEditShop._id, value: currentEditShop._id }, ...tenantOptions]
+    : tenantOptions;
   const userRoleFilterOptions = [
     { label: 'All roles', value: '' },
     { label: 'Global Admin', value: 'global_admin' },
@@ -191,69 +291,21 @@ export default function AdminUsers() {
 
   return (
     <Box>
-      <Box paddingBlockEnd="400">
-        <Text as="h1" variant="headingLg">Manage Users</Text>
-        <Text as="p" tone="subdued">Create and manage users</Text>
-      </Box>
-
-      <InlineGrid columns={{ xs: 1, md: 2 }} gap="400">
-        {/* Left Column: Form */}
-        <Box>
-          <Card>
-            <Box padding="400">
-              <form onSubmit={onSubmit}>
-                <BlockStack gap="400">
-                  {msg && <Banner tone={msg.type === 'error' ? 'critical' : 'success'}>{msg.text}</Banner>}
-                  
-                  <TextField label="Name *" value={name} onChange={setName} autoComplete="off" />
-                  <TextField label="Email *" type="email" value={email} onChange={setEmail} autoComplete="off" />
-                  <TextField label="Phone" value={phone} onChange={setPhone} autoComplete="off" />
-                  
-                  <CustomSelect
-                    label="Role *"
-                    options={roleOptions}
-                    value={role}
-                    onChange={(v) => setRole(v as Role)}
-                  />
-
-                  {role !== 'global_admin' && !isStoreLocked && (
-                    <CustomSelect
-                      label="Shop *"
-                      options={[{ label: 'Select shop assigned to user', value: '' }, ...tenantOptions]}
-                      value={storeId}
-                      onChange={setStoreId}
-                      disabled={loadingTenants}
-                    />
-                  )}
-
-                  <TextField label="Password *" type="password" value={password} onChange={setPassword} autoComplete="off" />
-                  <TextField label="Confirm Password *" type="password" value={passwordConfirm} onChange={setPasswordConfirm} autoComplete="off" />
-
-                  <Box>
-                    <Button submit variant="primary" loading={submitting} disabled={!canManage}>
-                      Create User
-                    </Button>
-                  </Box>
-                </BlockStack>
-              </form>
-            </Box>
-          </Card>
-        </Box>
-
-        {/* Right Column: List and Audits */}
-        <BlockStack gap="400">
-          <Card padding="0">
-            <Box padding="400" borderBlockEndWidth="100" borderColor="border">
-              <InlineStack align="space-between">
-                <div>
-                  <Text as="h3" variant="headingMd">All Users</Text>
-                  <Text as="p" tone="subdued">{loading ? 'Loading...' : `${users.length} Members`}</Text>
-                </div>
+      <PageHeading
+        title="Users"
+        description="Manage account details, roles, and shop access."
+        action={<Button variant="primary" icon={PlusIcon} onClick={() => setCreateOpen(true)} disabled={!canManage}>Create user</Button>}
+      />
+      <BlockStack gap="500">
+        {msg && <Banner tone={msg.type === 'error' ? 'critical' : 'success'}>{msg.text}</Banner>}
+        <Card padding="0">
+          <Box padding="400" borderBlockEndWidth="025" borderColor="border">
+            <BlockStack gap="300">
+              <InlineStack gap="200" blockAlign="center">
+                <Text as="h2" variant="headingMd">User directory</Text>
+                <Badge>{loading ? 'Loading' : String(users.length)}</Badge>
               </InlineStack>
-            </Box>
-
-            <Box padding="400" borderBlockEndWidth="100" borderColor="border">
-              <BlockStack gap="300">
+              <div className="directory-filters">
                 <TextField
                   label="Search users"
                   labelHidden
@@ -264,81 +316,70 @@ export default function AdminUsers() {
                   clearButton
                   onClearButtonClick={() => setUserSearch('')}
                 />
-                <InlineGrid columns={{ xs: 1, sm: 3 }} gap="200">
-                  <CustomSelect options={userRoleFilterOptions} value={userRoleFilter} onChange={setUserRoleFilter} />
+                <CustomSelect options={userRoleFilterOptions} value={userRoleFilter} onChange={setUserRoleFilter} />
+                {!isStoreLocked && (
                   <CustomSelect
                     options={[{ label: 'All shops', value: '' }, ...tenantOptions]}
                     value={userShopFilter}
                     onChange={setUserShopFilter}
-                    disabled={loadingTenants || isSuperAdmin}
-                    placeholder="All shops"
+                    disabled={loadingTenants}
                   />
-                  <CustomSelect options={userStatusFilterOptions} value={userStatusFilter} onChange={(value) => setUserStatusFilter(value as 'active' | 'inactive')} />
-                </InlineGrid>
-                <InlineStack gap="200">
-                  <Button onClick={applyUserFilters} loading={loading}>Apply filters</Button>
-                  <Button onClick={clearUserFilters} disabled={loading}>Clear</Button>
-                </InlineStack>
-              </BlockStack>
-            </Box>
+                )}
+                <CustomSelect options={userStatusFilterOptions} value={userStatusFilter} onChange={(value) => setUserStatusFilter(value as 'active' | 'inactive')} />
+              </div>
+              <InlineStack gap="200">
+                <Button onClick={applyUserFilters} loading={loading}>Apply filters</Button>
+                <Button variant="tertiary" onClick={clearUserFilters} disabled={loading}>Clear</Button>
+              </InlineStack>
+            </BlockStack>
+          </Box>
 
-            <div style={{ maxHeight: '480px', overflowY: 'auto' }}>
-              <Box padding="400">
-                <BlockStack gap="300">
-                  {users.map((u: any) => {
-                  const id = u.id || u._id;
-                  const isSelf = id === currentUserId;
-                  const display = u.name || u.email || id;
-                  return (
-                    <Box key={id} padding="300" background="bg-surface-secondary" borderRadius="300">
-                      <InlineGrid columns={{ xs: '1fr auto', sm: '1fr 1fr auto' }} alignItems="center" gap="300">
-                        {/* Avatar and Name */}
-                        <InlineStack gap="300" blockAlign="center">
-                          <div style={{ width: 44, height: 44, borderRadius: '50%', backgroundColor: '#5c5f62', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                            <div style={{ width: 24, height: 24, fill: '#ffffff' }}>
-                              <Icon source={PersonIcon} tone="base" />
-                            </div>
-                          </div>
-                          <div>
-                            <Text as="p" variant="bodyMd" fontWeight="semibold">{u.name}</Text>
-                            <Text as="p" variant="bodySm" tone="subdued">{u.email}</Text>
-                          </div>
-                        </InlineStack>
-
-                        {/* Role and Store */}
-                        <div>
-                          <InlineStack gap="100" blockAlign="center">
-                            <Text as="p" variant="bodyMd" tone="subdued">
-                              {roleLabel(u.role).replace(' (legacy)', '')}
-                            </Text>
-                            {isLegacyRole(u.role) && <Badge tone="attention">Legacy</Badge>}
-                          </InlineStack>
-                          <Text as="p" variant="bodySm" tone="subdued">
-                            {u.storeId?.name || (u.role === 'global_admin' || u.role === 'platform_admin' ? 'All stores' : 'No Store Assigned')}
-                          </Text>
-                        </div>
-                        
-                        {/* Actions */}
-                        <InlineStack align="end" gap="200" blockAlign="center">
-                          <ButtonGroup>
-                            <Button icon={EditIcon} variant="tertiary" onClick={() => {}} disabled />
-                             <Button icon={DeleteIcon} variant="tertiary" onClick={() => askDeleteUser(id, display)} disabled={isSelf || !canManage} loading={deletingId === id} />
-                          </ButtonGroup>
-                        </InlineStack>
-                      </InlineGrid>
-                    </Box>
-                  );
-                  })}
-                </BlockStack>
-              </Box>
-            </div>
-          </Card>
+          <div className="user-directory">
+            {!users.length && !loading && (
+              <div className="portal-empty"><Text as="h3" variant="headingMd">No users match these filters</Text></div>
+            )}
+            {users.map((user) => {
+              const id = user._id;
+              const display = user.name || user.email || id;
+              return (
+                <div key={id} className="user-row">
+                  <div className="user-identity">
+                    <span className="user-avatar"><Icon source={PersonIcon} /></span>
+                    <div>
+                      <Text as="p" fontWeight="semibold">{user.name}</Text>
+                      <Text as="p" variant="bodySm" tone="subdued">{user.email}</Text>
+                    </div>
+                  </div>
+                  <div className="user-row-role">
+                    <InlineStack gap="100" blockAlign="center">
+                      <Text as="p">{roleLabel(user.role).replace(' (legacy)', '')}</Text>
+                      {isLegacyRole(user.role) && <Badge tone="attention">Legacy</Badge>}
+                    </InlineStack>
+                    <Text as="p" variant="bodySm" tone="subdued">{user.storeId?.name || (isStoreless(user.role) ? 'All shops' : 'No shop assigned')}</Text>
+                  </div>
+                  <ButtonGroup>
+                    <Button icon={EditIcon} variant="tertiary" accessibilityLabel={`Edit ${display}`} onClick={() => openEdit(user)} disabled={!user.canEdit} />
+                    <Button icon={DeleteIcon} variant="tertiary" accessibilityLabel={`Deactivate ${display}`} onClick={() => askDeleteUser(id, display)} disabled={id === currentUserId || !canManage || !user.canEdit} loading={deletingId === id} />
+                  </ButtonGroup>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
 
           {/* Audit Logs */}
           <Card padding="0">
-            <Box padding="400" borderBlockEndWidth="100" borderColor="border">
-              <Text as="h3" variant="headingMd">Audit Logs</Text>
-              <Text as="p" tone="subdued">Page {auditPage} of {Math.max(1, Math.ceil(auditTotal / auditLimit))}</Text>
+            <Box padding="400" borderBlockEndWidth="025" borderColor="border">
+              <InlineStack align="space-between" blockAlign="center" gap="200">
+                <Text as="h2" variant="headingMd">Audit log</Text>
+                <Pagination
+                  hasPrevious={!loadingAudits && auditPage > 1}
+                  hasNext={!loadingAudits && auditPage * auditLimit < auditTotal}
+                  onPrevious={() => loadAudits(auditPage - 1)}
+                  onNext={() => loadAudits(auditPage + 1)}
+                  label={`Page ${auditPage} of ${Math.max(1, Math.ceil(auditTotal / auditLimit))}`}
+                />
+              </InlineStack>
             </Box>
 
              <IndexTable
@@ -378,7 +419,73 @@ export default function AdminUsers() {
             </IndexTable>
           </Card>
         </BlockStack>
-      </InlineGrid>
+
+
+      <Modal
+        open={createOpen}
+        onClose={closeCreate}
+        title="Create user"
+        primaryAction={{ content: 'Create user', onAction: () => createForm.current?.requestSubmit(), loading: submitting }}
+        secondaryActions={[{ content: 'Cancel', onAction: closeCreate, disabled: submitting }]}
+      >
+        <Modal.Section>
+          <form ref={createForm} onSubmit={onSubmit}>
+            <BlockStack gap="400">
+              {createError && <Banner tone="critical">{createError}</Banner>}
+              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="400">
+                <TextField label="Name" value={name} onChange={setName} autoComplete="off" requiredIndicator />
+                <TextField label="Email" type="email" value={email} onChange={setEmail} autoComplete="off" requiredIndicator />
+                <TextField label="Phone" type="tel" value={phone} onChange={setPhone} autoComplete="off" />
+                <CustomSelect label="Role" options={roleOptions} value={role} onChange={setRole} />
+              </InlineGrid>
+              {!isStoreless(role) && !isStoreLocked && (
+                <CustomSelect label="Shop" options={tenantOptions} value={storeId} onChange={setStoreId} placeholder="Select shop" disabled={loadingTenants} />
+              )}
+              <InlineGrid columns={{ xs: 1, sm: 2 }} gap="400">
+                <TextField label="Password" type="password" value={password} onChange={setPassword} autoComplete="new-password" requiredIndicator />
+                <TextField label="Confirm password" type="password" value={passwordConfirm} onChange={setPasswordConfirm} autoComplete="new-password" requiredIndicator />
+              </InlineGrid>
+              <button type="submit" hidden>Submit</button>
+            </BlockStack>
+          </form>
+        </Modal.Section>
+      </Modal>
+
+      <Modal
+        open={!!edit}
+        onClose={closeEdit}
+        title="Edit user"
+        primaryAction={{ content: 'Save changes', onAction: saveEdit, loading: savingEdit }}
+        secondaryActions={[{ content: 'Cancel', onAction: closeEdit, disabled: savingEdit }]}
+      >
+        {edit && (
+          <Modal.Section>
+            <BlockStack gap="400">
+              {editError && <Banner tone="critical">{editError}</Banner>}
+              <TextField label="Name" value={edit.details.name} onChange={(name) => updateEdit({ name })} autoComplete="off" disabled={savingEdit} />
+              <TextField label="Email" type="email" value={edit.details.email} onChange={(email) => updateEdit({ email })} autoComplete="off" disabled={savingEdit} />
+              <TextField label="Phone" type="tel" value={edit.details.phone} onChange={(phone) => updateEdit({ phone })} autoComplete="off" disabled={savingEdit} />
+              <CustomSelect
+                label="Role"
+                options={editRoleOptions}
+                value={edit.details.role}
+                onChange={(role) => updateEdit({ role })}
+                disabled={savingEdit || edit.target._id === currentUserId}
+              />
+              {!isStoreLocked && !isStoreless(edit.details.role) && (
+                <CustomSelect
+                  label="Shop"
+                  options={editTenantOptions}
+                  value={edit.details.storeId}
+                  onChange={(storeId) => updateEdit({ storeId })}
+                  placeholder="Select shop"
+                  disabled={savingEdit || loadingTenants}
+                />
+              )}
+            </BlockStack>
+          </Modal.Section>
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={!!deleteTarget}
