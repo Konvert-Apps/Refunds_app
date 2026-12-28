@@ -399,7 +399,7 @@ export default function AdminUsers() {
                 <IndexTable.Row id={a._id} key={a._id} position={idx}>
                   <IndexTable.Cell>
                     <Text as="span" fontWeight="semibold">
-                      {String(a.action).startsWith('DRAFT_ORDER_')
+                      {a.meta?.orderName ? a.meta.orderName : String(a.action).startsWith('DRAFT_ORDER_')
                         ? (a.meta?.draftOrderName || (a.meta?.draftOrderId ? `Draft ${a.meta.draftOrderId}` : 'Draft order'))
                         : a.action === 'ACTIVITY_EXPORTED'
                           ? `Activity CSV (${a.meta?.rowCount ?? 0} rows)`

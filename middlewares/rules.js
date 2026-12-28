@@ -60,6 +60,9 @@ async function buildRefundContext(req, res, next) {
     if (!tenant) return res.status(500).json({ error: "Tenant not loaded" });
 
     const { phone, orderId, amount, lineItems } = req.body || {};
+    if ((orderId && !/^\d+$/.test(String(orderId))) || (lineItems != null && !Array.isArray(lineItems))) {
+      return res.status(400).json({ error: 'Invalid order or line items.' });
+    }
     if (!phone && !orderId) {
       return res.status(400).json({ error: "Provide phone or orderId for refund context" });
     }
@@ -83,7 +86,7 @@ async function buildRefundContext(req, res, next) {
 
     // Resolve customer by phone (if provided)
     let customerId = null;
-    if (phone) {
+    if (phone && !orderId) {
       try {
         customerId = await memoizeRequest(
           req.requestMemo,
@@ -117,7 +120,22 @@ async function buildRefundContext(req, res, next) {
 
     // Order total & requested percent
     const orderTotal = order ? Number(order.total_price) : null;
-    const requestedAmount = amount != null ? Number(amount) : null;
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    const partial = Array.isArray(lineItems) && lineItems.length > 0;
+    if (partial && lineItems.some(item => !item || !Number.isSafeInteger(Number(item.lineItemId)) ||
+      !Number.isFinite(Number(item.amount)) || Number(item.amount) <= 0 ||
+      !order.line_items?.some(line => String(line.id) === String(item.lineItemId)))) {
+      return res.status(400).json({ error: "Check the selected items and refund amounts." });
+    }
+    const requestedAmount = req.cancellation
+      ? req.cancellation.amount
+      : partial ? Number(lineItems.reduce((sum, item) => sum + Number(item.amount), 0).toFixed(2))
+        : orderTotal;
+    if (!Number.isFinite(requestedAmount) || requestedAmount < 0 ||
+      (requestedAmount === 0 && !req.cashbackLookupOptions?.useRedisCache) || requestedAmount > orderTotal ||
+      (amount != null && Number(amount) !== requestedAmount)) {
+      return res.status(400).json({ error: "The refund amount does not match the order or selected items." });
+    }
     const requestedPercent =
       orderTotal && requestedAmount ? (requestedAmount / orderTotal) * 100 : null;
 
@@ -164,7 +182,7 @@ async function buildRefundContext(req, res, next) {
     let customerKey = null;
 
     // derive a stable key (use phone for now; in prod, hash phone/email)
-  if (req.body?.phone) customerKey = `phone:${String(req.body.phone)}`;
+  if (order?.customer?.phone || order?.phone) customerKey = `phone:${String(order.customer?.phone || order.phone)}`;
   else if (order?.customer?.email) customerKey = `email:${String(order.customer.email).toLowerCase()}`;
 
     if (customerKey) {
@@ -217,7 +235,9 @@ async function buildRefundContext(req, res, next) {
             id: order.id,
             customerId,
             total: orderTotal,
-            paymentMethod: (order.payment_gateway_names[0] || order.processing_method || "").toLowerCase(),
+            name: order.name,
+            currency: order.currency,
+            paymentMethod: (order.payment_gateway_names?.[0] || order.processing_method || "").toLowerCase(),
           }
         : null,
       refund: {
@@ -248,6 +268,7 @@ async function buildRefundContext(req, res, next) {
       now: new Date().toISOString(),
     };
 
+    req.refundOrder = order;
     return next();
   } catch (err) {
     // eslint-disable-next-line no-console

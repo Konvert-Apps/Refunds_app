@@ -14,6 +14,7 @@ import { ImageIcon } from '@shopify/polaris-icons';
 import api from '../apiClient';
 import type { OrderSummary } from '../agent/AgentSearchContext';
 import { TimelineList } from './TimelineEvents';
+import { OrderSupport } from './OrderSupport';
 import { dateTimeLabel, money, statusLabel } from './timelineUtils';
 import type { Money, TimelineEvent } from './timelineUtils';
 
@@ -236,10 +237,12 @@ export function OrderTimelineModal({
   open,
   order,
   onClose,
+  onLocked,
 }: {
   open: boolean;
   order: OrderSummary | null;
   onClose: () => void;
+  onLocked: (id: number) => void;
 }) {
   const [header, setHeader] = useState<OrderDetailHeader | null>(null);
   const [lineItems, setLineItems] = useState<OrderDetailLineItem[]>([]);
@@ -344,6 +347,9 @@ export function OrderTimelineModal({
               </BlockStack>
             )}
 
+            {open && orderId != null && (
+              <OrderSupport key={orderId} orderId={orderId} onLocked={onLocked} />
+            )}
             {/* Shipping line, mirroring Shopify's own row above the items */}
             {header?.shipping?.title && (
               <Box

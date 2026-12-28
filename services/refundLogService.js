@@ -5,7 +5,7 @@
 const mongoose = require('mongoose');
 const RefundStat = require('../models/refundStatModel');
 
-const SUCCESS_ACTIONS = ['refund', 'approve'];
+const SUCCESS_ACTIONS = ['refund', 'approve', 'cancelRefund'];
 const EXPORT_CAP = 10000;
 
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -209,7 +209,7 @@ const CSV_COLUMNS = [
   ['Order ID', (r) => r.orderId],
   ['Shop', (r) => r.shop],
   ['Amount', (r) => (r.amount == null ? '' : r.amount)],
-  ['Type', (r) => (r.action === 'approve' ? 'Approved' : r.partial ? 'Partial' : 'Full')],
+  ['Type', (r) => (r.action === 'cancelRefund' ? 'Cancelled and refunded' : r.action === 'approve' ? 'Approved' : r.partial ? 'Partial' : 'Full')],
   ['Agent', (r) => r.agent],
   ['Note', (r) => r.note],
 ];

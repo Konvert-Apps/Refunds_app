@@ -3,7 +3,7 @@ import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { useAuth } from '../auth/AuthContext';
 
 export type AgentSearchMode = 'phone' | 'orderName' | 'email';
-export type AgentTab = 0 | 1;
+export type AgentTab = 0 | 1 | 2;
 export type CashbackStatus = 'available' | 'unavailable' | 'not_configured' | 'multiple_customers';
 
 export interface OrderLineItem {
@@ -18,6 +18,10 @@ export interface OrderSummary {
   name: string;
   created_at: string;
   current_subtotal_price: string;
+  total_price?: string;
+  currency?: string;
+  cancelled_at?: string | null;
+  refundLocked?: boolean;
   financial_status: string;
   fulfillment_status: string;
   line_items: OrderLineItem[];

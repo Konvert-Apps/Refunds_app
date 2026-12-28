@@ -1,8 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Banner, Card, Icon, Text, TextField, InlineStack, Badge, Button, IndexTable, Modal, Box, Checkbox, BlockStack, Tooltip, UnstyledButton } from '@shopify/polaris';
 import { toast } from 'sonner';
 import { CustomSelect } from '../components/CustomSelect';
 import { OrderTimelineModal } from '../components/OrderTimelineModal';
+import { ApprovalQueue } from '../components/ApprovalQueue';
+import { CustomerHistory } from '../components/CustomerHistory';
+import { money } from '../components/timelineUtils';
 import { CashDollarIcon, OrderIcon, SearchIcon } from '@shopify/polaris-icons';
 import api from '../apiClient';
 import { SELECT_TENANT_MESSAGE, useAuth } from '../auth/AuthContext';
@@ -69,6 +72,9 @@ export default function AgentDashboard() {
 		clearSearch,
 	} = useAgentSearch();
 	const [loading, setLoading] = useState(false);
+	const lockRefund = useCallback((id: number | string) => {
+		setOrders(previous => previous?.map(order => String(order.id) === String(id) ? { ...order, refundLocked: true } : order) || null);
+	}, [setOrders]);
 	const searchRequest = useRef<AbortController | null>(null);
 	useEffect(() => () => searchRequest.current?.abort(), []);
 	const [error, setError] = useState<string | null>(null);
@@ -109,6 +115,7 @@ export default function AgentDashboard() {
 		setError(null);
 		setLoading(true);
 		setOrders(null);
+		setTab(0);
 		setPreview({});
 		setSelections({});
 		setCashbackSummary(null);
@@ -164,10 +171,12 @@ export default function AgentDashboard() {
 	async function onRefund(orderId: number) {
 		try {
 			const payloadBase = searchMode === 'phone' ? { phone: query, orderId } : { orderId };
-			const payload = { ...payloadBase, note: confirm.note || undefined };
+			const total = orders?.find(order => order.id === orderId)?.total_price;
+			const payload = { ...payloadBase, amount: total ? Number(total) : undefined, note: confirm.note || undefined };
 			const res = await api.post('/refund', payload);
 			if (res.status === 200) {
 				toast.success('Refund executed successfully');
+				lockRefund(orderId);
 			} else if (res.status === 202) {
 				const pendingId = (res as any).data?.pendingId;
 				toast.info('Approval required', { description: `Pending ID: ${pendingId}` });
@@ -251,7 +260,7 @@ export default function AgentDashboard() {
 				};
 			});
 		const base = searchMode === 'phone' ? { phone: query } : {};
-		return { ...base, orderId, lineItems: items } as const;
+		return { ...base, orderId, lineItems: items, amount: Number(computePartialTotal(orderId).toFixed(2)) } as const;
 	}
 
 	function customerNameFor(order: OrderSummary) {
@@ -262,7 +271,7 @@ export default function AgentDashboard() {
 	}
 
 	function openConfirmFull(order: OrderSummary) {
-		const amountLabel = order.current_subtotal_price ? `₹${Number(parseFloat(order.current_subtotal_price)).toFixed(2)}` : 'N/A';
+		const amountLabel = money({ amount: order.total_price || order.current_subtotal_price, currencyCode: order.currency || 'INR' });
 		setConfirm({ ...emptyConfirm, open: true, type: 'full', orderId: order.id, amountLabel, customerName: customerNameFor(order) });
 	}
 
@@ -283,7 +292,7 @@ export default function AgentDashboard() {
 			toast.error('Select at least one line item with a valid amount');
 			return;
 		}
-		const amountLabel = `₹${total.toFixed(2)}`;
+		const amountLabel = money({ amount: total.toFixed(2), currencyCode: order.currency || 'INR' });
 		setConfirm({ ...emptyConfirm, open: true, type: 'partial', orderId: order.id, amountLabel, customerName: customerNameFor(order) });
 	}
 
@@ -404,8 +413,12 @@ export default function AgentDashboard() {
             <div className="refund-tabs" role="group" aria-label="Refund search results">
               <button type="button" onClick={() => setTab(0)} aria-pressed={tab === 0}><Icon source={OrderIcon} /> Orders</button>
               <button type="button" onClick={() => setTab(1)} aria-pressed={tab === 1}><Icon source={CashDollarIcon} /> Cashback</button>
+              {can('approveRefund') && hasTenant && (
+                <button type="button" onClick={() => setTab(2)} aria-pressed={tab === 2}>Approvals</button>
+              )}
             </div>
-            {tab === 0 && hasTenant && orders && orders.length > 0 ? (
+            {tab === 2 && can('approveRefund') && hasTenant ? <ApprovalQueue onApproved={lockRefund} />
+              : tab === 0 && hasTenant && orders && orders.length > 0 ? (
               <IndexTable
                 resourceName={resourceName}
                 itemCount={orders.length}
@@ -423,7 +436,7 @@ export default function AgentDashboard() {
                   const customer = [order.customer?.first_name, order.customer?.last_name].filter(Boolean).join(' ') || 'Unknown customer';
                   const contact = order.customer?.phone || order.customer?.email;
                   const date = new Date(order.created_at);
-                  const subtotal = order.current_subtotal_price ? formatCashback(Number(order.current_subtotal_price)) : '—';
+                  const subtotal = money({ amount: order.current_subtotal_price, currencyCode: order.currency || 'INR' });
                   const outcome = result?.decision?.outcome;
                   const eligibility = outcome === 'DENY' ? <Badge tone="critical">Ineligible</Badge>
                     : outcome === 'ALLOW' ? <Badge tone="success">Eligible</Badge>
@@ -435,6 +448,7 @@ export default function AgentDashboard() {
                       <IndexTable.Cell>
                         <UnstyledButton className="order-id-button" onClick={() => openTimelineDialog(order)}>
                           <Text as="span" fontWeight="semibold">{order.name || order.id}</Text>
+                          <Text as="p" variant="bodySm" tone="subdued">Details & actions</Text>
                         </UnstyledButton>
                       </IndexTable.Cell>
                       <IndexTable.Cell>
@@ -463,8 +477,8 @@ export default function AgentDashboard() {
                       {canRefund && (
                         <IndexTable.Cell>
                           <InlineStack gap="200">
-                            <Button size="slim" onClick={() => openConfirmFull(order)} disabled={!refundEnabled(result)}>Full refund</Button>
-                            <Button size="slim" onClick={() => openPartialDialog(order)}>Partial refund</Button>
+                            <Button size="slim" onClick={() => openConfirmFull(order)} disabled={!!order.refundLocked || !refundEnabled(result)}>Full refund</Button>
+                            <Button size="slim" onClick={() => openPartialDialog(order)} disabled={!!order.refundLocked}>Partial refund</Button>
                             <Button size="slim" variant="tertiary" onClick={() => openCommentDialog(order.id)}>Add comment</Button>
                           </InlineStack>
                         </IndexTable.Cell>
@@ -473,12 +487,15 @@ export default function AgentDashboard() {
                   );
                 })}
               </IndexTable>
-            ) : tab === 1 && hasTenant && cashbackSummary ? (
-              <div className="refund-cashback">
+            ) : tab === 1 && hasTenant && orders?.length && orders[0].customer && orders.every(order => order.customer?.id === orders[0].customer?.id) ? (
+              <>
+              {cashbackSummary && <div className="refund-cashback">
                 <div><Text as="p" tone="subdued">Total credited</Text><Text as="p" variant="headingLg">{formatCashback(cashbackSummary.totalCredited)}</Text></div>
                 <div><Text as="p" tone="subdued">Total deducted</Text><Text as="p" variant="headingLg">{formatCashback(cashbackSummary.totalDeducted)}</Text></div>
                 <div><Text as="p" tone="subdued">Available balance</Text><Text as="p" variant="headingLg">{formatCashback(cashbackSummary.availableBalance)}</Text></div>
-              </div>
+              </div>}
+              <Box padding="400"><CustomerHistory key={orders[0].id} orderId={orders[0].id} ledger /></Box>
+              </>
             ) : (
               <div className="portal-empty" aria-live="polite">
                 <span className="portal-empty-icon"><Icon source={tab === 0 ? SearchIcon : CashDollarIcon} /></span>
@@ -487,7 +504,7 @@ export default function AgentDashboard() {
                 </Text>
                 {!loading && (
                   <p>{tab === 0
-                    ? (orders ? 'Check the search term and try again.' : 'Search by phone number, order name, or email to see matching orders.')
+                    ? (orders ? 'Check the search term. Orders older than 60 days require Shopify access to all orders.' : 'Search by phone number, order name, or email to see matching orders.')
                     : cashbackStatus === 'not_configured' ? 'Flits cashback is not configured for this environment.'
                       : cashbackStatus === 'multiple_customers' ? 'These orders belong to multiple customers. Search for one customer to see their balance.'
                         : cashbackStatus === 'unavailable' ? 'Cashback information is temporarily unavailable.'
@@ -620,6 +637,7 @@ export default function AgentDashboard() {
         open={timelineDlg.open}
         order={timelineDlg.order}
         onClose={closeTimelineDialog}
+        onLocked={lockRefund}
       />
     </>
 

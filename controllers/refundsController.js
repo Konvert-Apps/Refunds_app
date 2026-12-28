@@ -1,3 +1,7 @@
+const cancellations = require('../services/orderCancellation');
+const Cancellation = require('../models/orderCancellationModel');
+const { readOrder } = require('../services/orderSupport');
+
 const axios = require("axios");
 const PendingRefund = require("../models/pendingRefundModel");
 const { can } = require("../utils/roles");
@@ -65,24 +69,10 @@ function shopifyRest(tenant, shop = `${tenant.shopDomain}.myshopify.com`) {
   });
 }
 
-// 🔹 Utility: Check if order already has refunds
-async function hasRefunds(tenant, orderId) {
-  try {
-    const client = shopifyRest(tenant);
-
-    const response = await client.get({ path: `orders/${orderId}/refunds.json` });
-    const refunds = response.body.refunds || [];
-    return refunds.some((refund) => refund.transactions && refund.transactions.length > 0);
-  } catch (err) {
-    console.error(`Refund check failed for ${orderId}:`, err.message);
-    return true; // safer default
-  }
-}
-
 function runMw(req, res, mw) {
   return new Promise((resolve, reject) => {
     try {
-      mw(req, res, (err) => (err ? reject(err) : resolve()));
+      Promise.resolve(mw(req, res, (err) => (err ? reject(err) : resolve()))).catch(reject);
     } catch (e) {
       reject(e);
     }
@@ -134,23 +124,6 @@ async function mapWithConcurrency(items, limit, mapper, maxRetries = 3) {
 
 exports.mapWithConcurrency = mapWithConcurrency;
 
-// 🔹 Utility: Get orders for a customer by phone
-async function getOrdersByPhone(tenant, phone) {
-  const customer = await findCustomerByPhone(tenant, phone);
-  if (!customer) return null;
-
-  const ordersUrl = `https://${tenant.shopDomain}.myshopify.com/admin/api/${tenant.apiVersion}/orders.json?customer_id=${customer.id}&status=any&limit=5`;
-  const ordersResponse = await axios.get(ordersUrl, {
-    headers: { "X-Shopify-Access-Token": tenant.accessToken },
-  });
-
-  return ordersResponse.data.orders;
-}
-
-// (Removed customer name search utility)
-
-// 🔹 Controller: Get Orders
-// controllers/refundsController.js (replace getOrders with this version)
 exports.getOrders = async (req, res) => {
   const { startDate, endDate, limit = 10, page_info, phone, email, orderName } = req.query;
 
@@ -171,6 +144,8 @@ exports.getOrders = async (req, res) => {
                 name
                 createdAt
                 currentSubtotalPriceSet { presentmentMoney { amount } }
+                totalPriceSet { shopMoney { amount currencyCode } }
+                cancelledAt
                 displayFinancialStatus
                 displayFulfillmentStatus
                 customer { id firstName lastName email phone }
@@ -316,7 +291,10 @@ exports.getOrders = async (req, res) => {
           name: node.name,
           created_at: node.createdAt,
           current_subtotal_price: node.currentSubtotalPriceSet?.presentmentMoney?.amount ?? null,
-          financial_status: node.financialStatus ? String(node.financialStatus).toLowerCase() : null,
+          total_price: node.totalPriceSet?.shopMoney?.amount,
+          currency: node.totalPriceSet?.shopMoney?.currencyCode,
+          cancelled_at: node.cancelledAt,
+          financial_status: node.displayFinancialStatus?.toLowerCase() || null,
           fulfillment_status,
           line_items,
           customer: node.customer
@@ -390,7 +368,10 @@ exports.getOrders = async (req, res) => {
       id: order.id,
       name: order.name,
       created_at: order.created_at,
-      current_subtotal_price: order.current_total_price,
+      current_subtotal_price: order.current_subtotal_price || order.current_total_price,
+      total_price: order.total_price,
+      currency: order.currency,
+      cancelled_at: order.cancelled_at,
       financial_status: order.financial_status,
       fulfillment_status: order.fulfillment_status,
       line_items: order.line_items.map((item) => ({
@@ -425,429 +406,286 @@ exports.getOrders = async (req, res) => {
   }
 };
 
-// 🔹 Controller: Refund Order by Phone
-// 🔹 Controller: Refund Order by Phone OR Order ID
 exports.refundOrderByPhone = async (req, res) => {
   try {
-    // Approval gate stays the same
-    if (res.locals.ruleDecision?.outcome === "REQUIRE_APPROVAL" && res.locals.requiresApproval) {
+    const { order, refund } = req.ruleContext;
+    if (res.locals.requiresApproval) {
       const pending = await PendingRefund.create({
         tenant: req.tenant._id,
         requester: req.user._id,
         payload: {
           phone: req.body.phone || null,
-          orderId: req.body.orderId || null,
-          amount: Number(req.body.amount),
-          note: normalizeNote(req.body.note)
+          orderId: String(order.id),
+          amount: refund.requestedAmount,
+          lineItems: req.body.lineItems,
+          cancellation: req.cancellation,
+          note: normalizeNote(req.body.note),
         },
         ruleDecision: res.locals.ruleDecision,
-        context: req.ruleContext
+        context: req.ruleContext,
       });
-
-      return res.status(202).json({
-        message: "Approval required. Request recorded.",
-        pendingId: pending._id.toString(),
-        ruleDecision: res.locals.ruleDecision
-      });
+      return res.status(202).json({ message: 'Approval required.', pendingId: pending.id });
     }
-
-    const tenant = req.tenant;
-  const { phone, orderId, lineItems } = req.body;
-  const note = normalizeNote(req.body.note);
-
-    // --- Resolve target order by orderId (preferred) or by phone ---
-    let targetOrder = null;
-
-    if (orderId) {
-      // Fetch order directly by ID (works without phone)
-      const url = `https://${tenant.shopDomain}.myshopify.com/admin/api/${tenant.apiVersion}/orders/${orderId}.json`;
-      const r = await axios.get(url, {
-        headers: { "X-Shopify-Access-Token": tenant.accessToken },
-      });
-      targetOrder = r.data?.order || null;
-
-      if (!targetOrder) {
-        return res.status(404).json({ error: "Order not found for provided orderId." });
-      }
-    } else if (phone) {
-      // Legacy path: find by phone -> pick first or matching orderId (if provided)
-      const orders = await getOrdersByPhone(tenant, phone);
-      if (!orders || orders.length === 0) {
-        return res.status(404).json({ error: "No orders found for this phone number." });
-      }
-      targetOrder = orders[0];
-    } else {
-      return res.status(400).json({ error: "Provide either orderId or phone." });
-    }
-
-    // Optional: early bail if (accidentally) refunded
-    // const alreadyRefunded = await hasRefunds(tenant, targetOrder.id);
-    // if (alreadyRefunded) return res.status(400).json({ error: "This order has already been refunded." });
-
-    // Need a successful parent transaction to refund
-    const transactions = await getOrderTransactions(tenant, targetOrder.id);
-    const successfulTransaction = transactions.find((t) => t.status === "success");
-    if (!successfulTransaction)
-      return res.status(400).json({ error: "No successful transaction found for this order." });
-
-    const client = shopifyRest(tenant);
-
-    // --- Build refund payload (partial vs full) ---
-    let refundPayload;
-    if (Array.isArray(lineItems) && lineItems.length > 0) {
-      // Partial refund (no restock by default)
-      refundPayload = {
-        refund: {
-          refund_line_items: lineItems.map((item) => ({
-            line_item_id: item.lineItemId,
-            quantity: 0, // quantity 0 when refunding by amount only; set >0 if you intend restock/returns
-            restock_type: "no_restock",
-            location_id: 104836956455, // optional: remove/hardcode per tenant config
-          })),
-          transactions: [
-            {
-              parent_id: successfulTransaction.id,
-              amount: lineItems
-                .reduce((sum, item) => sum + parseFloat(item.amount || 0), 0)
-                .toFixed(2),
-              kind: "refund",
-              gateway: successfulTransaction.gateway,
-            },
-          ],
-          order_id: targetOrder.id,
-            note: note || "Partial refund via REST API",
-          notify: true,
-        },
-      };
-    } else {
-      // Full refund — refund the full order amount directly. Cancelling the
-      // order is a separate lifecycle action and is not required to issue a
-      // 100% refund; forcing a cancel here used to fail (and block the
-      // refund entirely) for any order that was already fulfilled/shipped.
-      refundPayload = {
-        refund: {
-          transactions: [
-            {
-              parent_id: successfulTransaction.id,
-              amount: targetOrder.total_price,
-              kind: "refund",
-              gateway: successfulTransaction.gateway,
-            },
-          ],
-          shipping: { full_refund: true },
-          order_id: targetOrder.id,
-          note: note || "Full refund via REST API",
-          notify: true,
-        },
-      };
-    }
-
-    // --- Execute refund ---
-    const response = await client.post({
-      path: `orders/${targetOrder.id}/refunds`,
-      data: refundPayload,
-      type: "application/json",
-    });
-
-    // Best-effort tagging (optional)
-    try {
-      const tags = [
-        'Techit_refunds_app',
-        `refunded_by:${req.user?.email}`,
-        `${Array.isArray(lineItems) && lineItems.length > 0 ? 'partial' : 'full'}`
-      ];
-      await appendOrderTags({
-        shopDomain: req.tenant.shopDomain,
-        accessToken: req.tenant.accessToken,
-        orderId: targetOrder.id,
-        tagsToAdd: tags,
-        overwrite: false
-      });
-    } catch (e) {
-      console.warn('appendOrderTags failed (non-fatal):', e.message);
-    }
-
-    // Sync the agent's refund note into Shopify's order Notes field (best-effort)
-    if (note) {
-      try {
-        const actor = req.user?.email || req.user?.name || 'agent';
-        await appendOrderNote({
-          shopDomain: req.tenant.shopDomain,
-          accessToken: req.tenant.accessToken,
-          orderId: targetOrder.id,
-          noteText: `[Refund note - ${new Date().toISOString()} by ${actor}]: ${note}`,
-        });
-      } catch (e) {
-        console.warn('appendOrderNote failed (non-fatal):', e.message);
-      }
-    }
-
-    // --- Update RefundStat (idempotency guarded via Redis) ---
-    try {
-      let customerKey = req?.ruleContext?.meta?.customerKey || null;
-      if (!customerKey) {
-        const ph = req.body?.phone || targetOrder?.customer?.phone || targetOrder?.phone;
-        const em = targetOrder?.customer?.email;
-        customerKey = ph ? `phone:${String(ph)}` : (em ? `email:${String(em).toLowerCase()}` : null);
-      }
-
-      const refundId = response?.body?.refund?.id || response?.body?.refund?.admin_graphql_api_id || null;
-      let canIncrement = true;
-      if (redis && refundId) {
-        const key = `refund_stat:incr_guard:${String(refundId)}`;
-        const setOk = await redis.set(key, "1", "NX", "EX", 300);
-        canIncrement = !!setOk;
-      }
-
-      if (customerKey && canIncrement) {
-        const amountNum = Number(Array.isArray(lineItems) && lineItems.length
-          ? lineItems.reduce((s,i)=>s+Number(i.amount||0),0)
-          : targetOrder.total_price);
-        await RefundStat.updateOne(
-          { tenant: req.tenant._id, customer: customerKey },
-          {
-            $inc: { totalCount: 1, successCount: 1 },
-            $set: {
-              user: req.user._id, // last actor for convenience
-              lastRefundAt: new Date(),
-              lastIp: req.ip || null,
-              lastOutcome: "SUCCESS",
-              lastErrorCode: null,
-              lastErrorMsg: null,
-              lastOrderId: String(targetOrder.id),
-              lastAmount: amountNum,
-              lastPartial: Array.isArray(lineItems) && lineItems.length > 0,
-              lastRuleSetId: res.locals?.ruleDecision?.ruleSetId || req.ruleContext?.ruleSetId || null,
-              lastRulesVer: res.locals?.ruleDecision?.rulesVersion || req.ruleContext?.rulesVersion || null,
-              retryCount: 0,
-              nextRetryAt: null,
-              lastRefundId: response?.body?.refund?.id || null,
-            },
-            $push: {
-              attempts: {
-                $each: [{
-                  at: new Date(),
-                  action: "refund",
-                  outcome: "SUCCESS",
-                  httpCode: 200,
-                  errorCode: null,
-                  errorMsg: null,
-                  attemptNo: 1,
-                  backoffMs: 0,
-                  actor: req.user._id,
-                  note: note || null,
-                  orderId: String(targetOrder.id),
-                  orderName: targetOrder.name ? String(targetOrder.name) : null,
-                  customerName: customerNameOf(targetOrder),
-                  amount: amountNum,
-                  partial: Array.isArray(lineItems) && lineItems.length > 0,
-                  ruleSetId: res.locals?.ruleDecision?.ruleSetId || req.ruleContext?.ruleSetId || null,
-                  rulesVer: res.locals?.ruleDecision?.rulesVersion || req.ruleContext?.rulesVersion || null,
-                }],
-                $slice: -25
-              }
-            }
-          },
-          { upsert: true }
-        );
-      }
-    } catch (e) {
-      console.error("RefundStat update failed:", e.message);
-      // non-fatal
-    }
-
-    return res.status(200).json({ refund: response?.body?.refund || null });
+    return await executeRefund(req, res);
   } catch (err) {
-    console.error("Refund failed:", err.message);
-    return res.status(500).json({ error: "Internal Server Error" });
+    return refundError(res, err);
   }
 };
 
+function refundError(res, err) {
+  if (err.status) return res.status(err.status).json({ error: err.message });
+  console.error('Refund processing failed:', err.message);
+  return res.status(500).json({ error: 'Check the order in Shopify before retrying this request.' });
+}
 
-exports.approvePendingRefund = async (req, res) => {
+async function executeRefund(req, res) {
+  const tenant = req.tenant;
+  const targetOrder = req.refundOrder;
+  const { lineItems } = req.body;
+  const note = normalizeNote(req.body.note);
+  if (req.cancellation) {
+    const operation = await cancellations.submit(req, req.supportOrder, req.cancellation);
+    await finishApproval(req);
+    return res.status(202).json({ operation });
+  }
+  if (await Cancellation.exists({
+    tenant: tenant._id, orderId: String(targetOrder.id),
+    $or: [{ refund: true }, { status: { $ne: 'completed' } }],
+  })) {
+    throw Object.assign(new Error('This order has a cancellation record. Check its status first.'), { status: 409 });
+  }
+  const transactions = await getOrderTransactions(tenant, targetOrder.id);
+  const successfulTransaction = transactions.find(t => t.status === 'success' && ['sale', 'capture'].includes(t.kind));
+  if (!successfulTransaction) {
+    throw Object.assign(new Error('No successful payment found for this order.'), { status: 400 });
+  }
+  const client = shopifyRest(tenant);
+
+  // --- Build refund payload (partial vs full) ---
+  let refundPayload;
+  if (Array.isArray(lineItems) && lineItems.length > 0) {
+    // Partial refund (no restock by default)
+    refundPayload = {
+      refund: {
+        refund_line_items: lineItems.map((item) => ({
+          line_item_id: item.lineItemId,
+          quantity: 0, // quantity 0 when refunding by amount only; set >0 if you intend restock/returns
+          restock_type: "no_restock",
+        })),
+        transactions: [
+          {
+            parent_id: successfulTransaction.id,
+            amount: req.ruleContext.refund.requestedAmount.toFixed(2),
+            kind: "refund",
+            gateway: successfulTransaction.gateway,
+          },
+        ],
+        order_id: targetOrder.id,
+          note: note || "Partial refund via REST API",
+        notify: true,
+      },
+    };
+  } else {
+    // Full refund — refund the full order amount directly. Cancelling the
+    // order is a separate lifecycle action and is not required to issue a
+    // 100% refund; forcing a cancel here used to fail (and block the
+    // refund entirely) for any order that was already fulfilled/shipped.
+    refundPayload = {
+      refund: {
+        transactions: [
+          {
+            parent_id: successfulTransaction.id,
+            amount: targetOrder.total_price,
+            kind: "refund",
+            gateway: successfulTransaction.gateway,
+          },
+        ],
+        shipping: { full_refund: true },
+        order_id: targetOrder.id,
+        note: note || "Full refund via REST API",
+        notify: true,
+      },
+    };
+  }
+
+  // --- Execute refund ---
+  const response = await client.post({
+    path: `orders/${targetOrder.id}/refunds`,
+    data: refundPayload,
+    type: "application/json",
+  });
+
+  await finishApproval(req);
+  // Best-effort tagging (optional)
   try {
-    const { pendingId } = req.params;
-    const tenant = req.tenant;
-
-    const pending = await PendingRefund.findOne({
-      _id: pendingId,
-      tenant: tenant._id,
-      status: 'PENDING'
+    const tags = [
+      'Techit_refunds_app',
+      ...(req.approval ? ['approved_by_supervisor'] : []),
+      `refunded_by:${req.user?.email}`,
+      `${Array.isArray(lineItems) && lineItems.length > 0 ? 'partial' : 'full'}`
+    ];
+    await appendOrderTags({
+      shopDomain: req.tenant.shopDomain,
+      accessToken: req.tenant.accessToken,
+      orderId: targetOrder.id,
+      tagsToAdd: tags,
+      overwrite: false
     });
-    if (!pending) {
-      return res.status(404).json({ error: 'Pending refund not found or not pending' });
-    }
+  } catch (e) {
+    console.warn('appendOrderTags failed (non-fatal):', e.message);
+  }
 
-  const { phone, orderId, lineItems } = pending.payload;
-  const note = normalizeNote(pending.payload?.note);
-
-    // --- Fetch target order again (fresh check) ---
-    const orders = await getOrdersByPhone(tenant, phone);
-    if (!orders || orders.length === 0) {
-      return res.status(404).json({ error: 'No orders found for this phone number.' });
-    }
-    const targetOrder = orderId
-      ? orders.find(o => String(o.id) === String(orderId))
-      : orders[0];
-    if (!targetOrder) {
-      return res.status(404).json({ error: 'Order not found for this customer.' });
-    }
-
-    // --- Standard refund execution (same as refundOrderByPhone) ---
-    const alreadyRefunded = await hasRefunds(tenant, targetOrder.id);
-    if (alreadyRefunded) {
-      return res.status(400).json({ error: 'This order has already been refunded.' });
-    }
-
-    const transactions = await getOrderTransactions(tenant, targetOrder.id);
-    const successfulTransaction = transactions.find(t => t.status === 'success');
-    if (!successfulTransaction) {
-      return res.status(400).json({ error: 'No successful transaction found for this order.' });
-    }
-
-    const client = shopifyRest(tenant);
-
-    let refundPayload;
-    if (lineItems && lineItems.length > 0) {
-      refundPayload = {
-        refund: {
-          refund_line_items: lineItems.map(item => ({
-            line_item_id: item.lineItemId,
-            quantity: item.quantity,
-            restock_type: item.restock_type || 'return',
-            location_id: item.locationId || null,
-          })),
-          transactions: [
-            {
-              parent_id: successfulTransaction.id,
-              amount: lineItems.reduce((sum, i) => sum + parseFloat(i.amount || 0), 0).toFixed(2),
-              kind: 'refund',
-              gateway: successfulTransaction.gateway,
-            },
-          ],
-          order_id: targetOrder.id,
-          note: note || 'Partial refund approved by supervisor',
-          notify: true,
-        },
-      };
-    } else {
-      // Full refund — see refundOrderByPhone for why we no longer cancel first.
-      refundPayload = {
-        refund: {
-          transactions: [
-            {
-              parent_id: successfulTransaction.id,
-              amount: targetOrder.total_price,
-              kind: 'refund',
-              gateway: successfulTransaction.gateway,
-            },
-          ],
-          shipping: { full_refund: true },
-          order_id: targetOrder.id,
-          note: note || 'Full refund approved by supervisor',
-          notify: true,
-        },
-      };
-    }
-
-    const response = await client.post({
-      path: `orders/${targetOrder.id}/refunds`,
-      data: refundPayload,
-      type: 'application/json',
-    });
-
-    // Append tags on successful approved refund (best-effort)
+  // Sync the agent's refund note into Shopify's order Notes field (best-effort)
+  if (note) {
     try {
-      const tags = [
-        'refunded_via_portal',
-        'approved_by_supervisor',
-        `refunded_by:${req.user?.name || req.user?.email || req.user?._id || 'unknown'}`,
-        `${Array.isArray(lineItems) && lineItems.length > 0 ? 'partial' : 'full'}`
-      ];
-      await appendOrderTags({
+      const actor = req.user?.email || req.user?.name || 'agent';
+      await appendOrderNote({
         shopDomain: req.tenant.shopDomain,
         accessToken: req.tenant.accessToken,
         orderId: targetOrder.id,
-        tagsToAdd: tags,
-        overwrite: false
+        noteText: `[Refund note - ${new Date().toISOString()} by ${actor}]: ${note}`,
       });
     } catch (e) {
-      console.warn('appendOrderTags failed (non-fatal):', e.message);
+      console.warn('appendOrderNote failed (non-fatal):', e.message);
+    }
+  }
+
+  // --- Update RefundStat (idempotency guarded via Redis) ---
+  try {
+    let customerKey = req?.ruleContext?.meta?.customerKey || null;
+    if (!customerKey) {
+      const ph = req.body?.phone || targetOrder?.customer?.phone || targetOrder?.phone;
+      const em = targetOrder?.customer?.email;
+      customerKey = ph ? `phone:${String(ph)}` : (em ? `email:${String(em).toLowerCase()}` : null);
     }
 
-    // Sync the refund note into Shopify's order Notes field (best-effort)
-    if (note) {
-      try {
-        const actor = req.user?.email || req.user?.name || 'agent';
-        await appendOrderNote({
-          shopDomain: req.tenant.shopDomain,
-          accessToken: req.tenant.accessToken,
-          orderId: targetOrder.id,
-          noteText: `[Refund note - ${new Date().toISOString()} by ${actor}]: ${note}`,
-        });
-      } catch (e) {
-        console.warn('appendOrderNote failed (non-fatal):', e.message);
-      }
+    const refundId = response?.body?.refund?.id || response?.body?.refund?.admin_graphql_api_id || null;
+    let canIncrement = true;
+    if (redis && refundId) {
+      const key = `refund_stat:incr_guard:${String(refundId)}`;
+      const setOk = await redis.set(key, "1", "NX", "EX", 300);
+      canIncrement = !!setOk;
     }
 
-  // --- Mark pending as approved ---
-    pending.status = 'APPROVED';
-    pending.resolvedBy = req.user._id;
-    pending.resolvedAt = new Date();
-    await pending.save();
-
-    // --- Update RefundStat on approved path as well ---
-    try {
-      let customerKey = req?.ruleContext?.meta?.customerKey || null;
-      if (!customerKey) {
-        const phone = pending?.payload?.phone || targetOrder?.customer?.phone || targetOrder?.phone;
-        const email = targetOrder?.customer?.email;
-        customerKey = phone ? `phone:${String(phone)}` : (email ? `email:${String(email).toLowerCase()}` : null);
-      }
-      if (customerKey) {
-        await RefundStat.updateOne(
-          { tenant: req.tenant._id, customer: customerKey },
-          {
-            $inc: { totalCount: 1 },
-            $set: { user: req.user._id, lastRefundAt: new Date(), lastIp: req.ip || null },
-            $push: {
-              attempts: {
-                $each: [{
-                  at: new Date(),
-                  action: 'approve',
-                  outcome: 'SUCCESS',
-                  httpCode: 200,
-                  errorCode: null,
-                  errorMsg: null,
-                  attemptNo: 1,
-                  backoffMs: 0,
-                  actor: req.user._id,
-                  note: note || null,
-                  orderId: String(targetOrder.id),
-                  orderName: targetOrder.name ? String(targetOrder.name) : null,
-                  customerName: customerNameOf(targetOrder),
-                  amount: Array.isArray(lineItems) && lineItems.length > 0 ? lineItems.reduce((sum, i) => sum + Number(i.amount || 0), 0) : Number(targetOrder.total_price || 0),
-                  partial: Array.isArray(lineItems) && lineItems.length > 0,
-                }],
-                $slice: -25
-              }
-            }
+    if (customerKey && canIncrement) {
+      const amountNum = Number(Array.isArray(lineItems) && lineItems.length
+        ? lineItems.reduce((s,i)=>s+Number(i.amount||0),0)
+        : targetOrder.total_price);
+      await RefundStat.updateOne(
+        { tenant: req.tenant._id, customer: customerKey },
+        {
+          $inc: { totalCount: 1, successCount: 1 },
+          $set: {
+            user: req.user._id, // last actor for convenience
+            lastRefundAt: new Date(),
+            lastIp: req.ip || null,
+            lastOutcome: "SUCCESS",
+            lastErrorCode: null,
+            lastErrorMsg: null,
+            lastOrderId: String(targetOrder.id),
+            lastAmount: amountNum,
+            lastPartial: Array.isArray(lineItems) && lineItems.length > 0,
+            lastRuleSetId: res.locals?.ruleDecision?.ruleSetId || req.ruleContext?.ruleSetId || null,
+            lastRulesVer: res.locals?.ruleDecision?.rulesVersion || req.ruleContext?.rulesVersion || null,
+            retryCount: 0,
+            nextRetryAt: null,
+            lastRefundId: response?.body?.refund?.id || null,
           },
-          { upsert: true }
-        );
-      }
-    } catch (e) {
-      console.error('RefundStat update (approve) failed:', e.message);
+          $push: {
+            attempts: {
+              $each: [{
+                at: new Date(),
+                action: req.approval ? 'approve' : 'refund',
+                outcome: "SUCCESS",
+                httpCode: 200,
+                errorCode: null,
+                errorMsg: null,
+                attemptNo: 1,
+                backoffMs: 0,
+                actor: req.user._id,
+                note: note || null,
+                orderId: String(targetOrder.id),
+                orderName: targetOrder.name ? String(targetOrder.name) : null,
+                customerName: customerNameOf(targetOrder),
+                amount: amountNum,
+                partial: Array.isArray(lineItems) && lineItems.length > 0,
+                ruleSetId: res.locals?.ruleDecision?.ruleSetId || req.ruleContext?.ruleSetId || null,
+                rulesVer: res.locals?.ruleDecision?.rulesVersion || req.ruleContext?.rulesVersion || null,
+              }],
+              $slice: -25
+            }
+          }
+        },
+        { upsert: true }
+      );
     }
+  } catch (e) {
+    console.error("RefundStat update failed:", e.message);
+    // non-fatal
+  }
 
-    return res.status(200).json({
-      message: 'Refund executed successfully',
-      refund: response?.body?.refund || null,
-      pendingId: pending._id.toString()
-    });
+  return res.status(200).json({ refund: response?.body?.refund || null });
+}
+
+async function finishApproval(req) {
+  if (!req.approval) return;
+  await PendingRefund.updateOne({ _id: req.approval, status: 'PROCESSING' },
+    { $set: { status: 'APPROVED', resolvedAt: new Date() } });
+}
+
+exports.listPendingRefunds = async (req, res) => {
+  if (!req.tenant) return res.status(400).json({ error: 'Select a shop first.' });
+  try {
+    const pending = await PendingRefund.find({ tenant: req.tenant._id, status: { $in: ['PENDING', 'PROCESSING'] } })
+      .select('payload status createdAt ruleDecision.reason context.order.name context.request.lineItems')
+      .populate('requester', 'name').sort({ createdAt: 1 }).lean();
+    res.json({ pending });
   } catch (err) {
-    console.error('approvePendingRefund failed:', err.message);
-    return res.status(500).json({ error: 'Internal Server Error' });
+    refundError(res, err);
+  }
+};
+
+exports.approvePendingRefund = async (req, res) => {
+  try {
+    if (!req.tenant) return res.status(400).json({ error: 'Select a shop first.' });
+    const key = { _id: req.params.pendingId, tenant: req.tenant._id, status: 'PENDING' };
+    const pending = await PendingRefund.findOne(key);
+    if (!pending) return res.status(404).json({ error: 'Pending request not found.' });
+    const payload = pending.payload;
+    const orderId = payload.orderId || pending.context?.order?.id;
+    const lineItems = payload.lineItems || pending.context?.request?.lineItems || [];
+    const amount = payload.amount ?? pending.context?.refund?.requestedAmount;
+    if (!orderId || !Number.isFinite(amount) || amount <= 0) {
+      return res.status(409).json({ error: 'This request has incomplete payment details. Submit a new request.' });
+    }
+    req.body = { orderId, lineItems, amount, note: payload.note };
+    if (payload.cancellation) {
+      const order = await readOrder(req.tenant, orderId);
+      if (!order.canCancel || order.refundable !== amount || order.updatedAt !== payload.cancellation.updatedAt) {
+        return res.status(409).json({ error: 'The order changed since submission. Review it again.' });
+      }
+      req.cancellation = payload.cancellation;
+      req.supportOrder = order;
+    }
+    const validation = {
+      status(code) { this.code = code; return this; },
+      json(body) { throw Object.assign(new Error(body.error), { status: this.code }); },
+    };
+    await runMw(req, validation, buildRefundContext);
+    const decision = evaluateRefundRules(req.ruleContext);
+    if (req.ruleContext.rules.mode === 'enforce' && decision.outcome !== 'ALLOW') {
+      return res.status(403).json({ error: decision.reason });
+    }
+    if (!req.cancellation && req.ruleContext.meta.targetOrderAlreadyRefunded) {
+      return res.status(409).json({ error: 'This order already has a refund. Review it before proceeding.' });
+    }
+    const claim = await PendingRefund.updateOne(key, { $set: { status: 'PROCESSING', resolvedBy: req.user._id } });
+    if (!claim.modifiedCount) return res.status(409).json({ error: 'This request has already been handled.' });
+    req.approval = pending._id;
+    res.locals.ruleDecision = decision;
+    return await executeRefund(req, res);
+  } catch (err) {
+    return refundError(res, err);
   }
 };
 
@@ -856,19 +694,12 @@ exports.denyPendingRefund = async (req, res) => {
     const { pendingId } = req.params;
     const tenant = req.tenant;
 
-    const pending = await PendingRefund.findOne({
-      _id: pendingId,
-      tenant: tenant._id,
-      status: 'PENDING'
-    });
-    if (!pending) {
-      return res.status(404).json({ error: 'Pending refund not found or not pending' });
-    }
-
-    pending.status = 'DENIED';
-    pending.resolvedBy = req.user._id;
-    pending.resolvedAt = new Date();
-    await pending.save();
+    if (!tenant) return res.status(400).json({ error: 'Select a shop first.' });
+    const result = await PendingRefund.updateOne(
+      { _id: pendingId, tenant: tenant._id, status: 'PENDING' },
+      { $set: { status: 'DENIED', resolvedBy: req.user._id, resolvedAt: new Date() } }
+    );
+    if (!result.modifiedCount) return res.status(404).json({ error: 'Pending request not found.' });
 
     return res.status(200).json({
       message: 'Pending refund denied',

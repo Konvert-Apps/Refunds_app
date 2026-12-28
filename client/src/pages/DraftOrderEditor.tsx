@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Page,
   Layout,
@@ -44,6 +44,14 @@ interface FormState {
   customer: DraftCustomer | null;
   note: string;
   tags: string[];
+  currency: string;
+}
+
+interface Duplicate {
+  source: string;
+  customer: DraftCustomer | null;
+  lines: Omit<EditorLine, 'key'>[];
+  skipped: string[];
   currency: string;
 }
 
@@ -125,9 +133,12 @@ export default function DraftOrderEditor() {
 }
 
 function DraftOrderForm() {
+  const { specificTenantId } = useAuth();
+  const { state } = useLocation();
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const isNew = !id || id === 'new';
+  const duplicate: Duplicate | null = isNew && state?.tenantId === specificTenantId ? state.duplicate : null;
 
   const [draft, setDraft] = useState<DraftDetail | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm());
@@ -178,7 +189,12 @@ function DraftOrderForm() {
   useEffect(() => {
     if (isNew) {
       setDraft(null);
-      setForm(emptyForm());
+      setForm(duplicate ? {
+        ...emptyForm(),
+        lines: duplicate.lines.map(line => ({ ...line, key: nextKey() })),
+        customer: duplicate.customer,
+        currency: duplicate.currency,
+      } : emptyForm());
       setBaseline(fingerprint(emptyForm()));
       setLoading(false);
       setLoadError(null);
@@ -201,7 +217,7 @@ function DraftOrderForm() {
     return () => {
       cancelled = true;
     };
-  }, [id, isNew, applyDraft]);
+  }, [id, isNew, applyDraft, duplicate]);
 
   // ---- timeline ------------------------------------------------------------
   const loadTimeline = useCallback(async (draftId: number | string, cursor: string | null) => {
@@ -335,6 +351,9 @@ function DraftOrderForm() {
   };
 
   const discard = () => {
+    if (duplicate) {
+      navigate('/draft-orders/new', { replace: true, state: null });
+    }
     const next = draft ? formFromDraft(draft) : emptyForm();
     setForm(next);
     setBaseline(fingerprint(next));
@@ -454,6 +473,12 @@ function DraftOrderForm() {
           : undefined
       }
     >
+      {duplicate && (
+        <Banner tone={duplicate.skipped.length ? 'warning' : 'info'}>
+          Draft from {duplicate.source}. Review current prices and availability before saving.
+          {duplicate.skipped.length > 0 && <p>Unavailable or custom items omitted: {duplicate.skipped.join(', ')}</p>}
+        </Banner>
+      )}
       {dirty && !readOnly && (
         <div className="draft-save-bar">
           <Text as="span" fontWeight="semibold">Unsaved changes</Text>

@@ -5,6 +5,7 @@ export type Capability =
   | 'viewOrders'
   | 'refund'
   | 'approveRefund'
+  | 'cancelOrder'
   | 'manageRules'
   | 'draftOrders'
   | 'viewActivity'

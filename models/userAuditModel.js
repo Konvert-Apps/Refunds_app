@@ -10,6 +10,9 @@ const UserAuditSchema = new Schema(
         'USER_CREATED',
         'USER_DELETED',
         'USER_RESTORED',
+        'ORDER_UPDATED',
+        'ORDER_CANCELLED',
+        'ORDER_CANCELLED_AND_REFUNDED',
         'DRAFT_ORDER_CREATED',
         'DRAFT_ORDER_UPDATED',
         'DRAFT_ORDER_DELETED',
@@ -44,6 +47,8 @@ const UserAuditSchema = new Schema(
       role: String,
       phone: String,
       reason: String, // optional free-text
+      orderId: String,
+      orderName: String,
       draftOrderId: String,
       draftOrderName: String,
       detail: String, // e.g. 'paid' / 'payment due later', or export filters summary

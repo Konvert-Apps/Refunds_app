@@ -10,6 +10,8 @@ const PendingRefundSchema = new Schema({
   payload: {
     phone: String,
     orderId: String,
+    lineItems: { type: [Schema.Types.Mixed], default: undefined },
+    cancellation: Schema.Types.Mixed,
     amount: { type: Number, required: false },
     note: { type: String, required: false }
   },
@@ -29,7 +31,7 @@ const PendingRefundSchema = new Schema({
 
   status: {
     type: String,
-    enum: ["PENDING", "APPROVED", "DENIED"],
+    enum: ["PENDING", "PROCESSING", "APPROVED", "DENIED"],
     default: "PENDING",
     index: true
   },

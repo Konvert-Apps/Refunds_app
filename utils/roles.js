@@ -28,6 +28,7 @@ const CAPABILITIES = {
   refund: [...NEW_ROLES.filter((r) => r !== "brand_viewer"), ...LEGACY_ROLES],
   // approve/deny pending refunds, and skip the approval requirement
   approveRefund: ["global_admin", "brand_admin", "super_admin"],
+  cancelOrder: ["global_admin", "brand_admin", "platform_admin", "super_admin"],
   manageRules: ["global_admin", "brand_admin", "brand_user", ...LEGACY_ADMINS],
   draftOrders: ["global_admin", "brand_admin", "brand_user", ...LEGACY_ADMINS],
   // activity page, refund stats, audit log

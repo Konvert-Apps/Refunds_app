@@ -8,7 +8,7 @@ const { Schema, Types } = mongoose;
  */
 const AttemptSchema = new Schema({
   at:         { type: Date, default: Date.now },
-  action:     { type: String, enum: ["preview","refund","approve","deny"], required: true },
+  action:     { type: String, enum: ["preview","refund","approve","deny","cancelRefund"], required: true },
   outcome:    { type: String, enum: ["ALLOW","DENY","REQUIRE_APPROVAL","ERROR","SUCCESS"], required: true },
   httpCode:   { type: Number, default: null },      // e.g., 403 from rules, 5xx from Shopify
   errorCode:  { type: String, default: null },      // compact reason: ECONNRESET, RATE_LIMIT, POLICY_DENIED, etc.
@@ -33,6 +33,7 @@ const RefundStatSchema = new Schema({
   user:     { type: Types.ObjectId, ref: "User", required: true, index: true },
   tenant:   { type: Types.ObjectId, ref: "Tenant", required: true, index: true },
   customer: { type: String, required: true, index: true }, // "phone:..." or "email:..."
+  cancellationIds: [String],
 
   // Aggregate counters
   totalCount:      { type: Number, default: 0 },   // successful refunds

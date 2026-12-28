@@ -15,7 +15,7 @@ test('pipeline scopes tenant first, then unwinds, then matches successes', () =>
   const stages = svc.buildLogMatchStages({ tenantId: T, filters: {} });
   assert.deepEqual(stages[0], { $match: { tenant: T } });
   assert.deepEqual(stages[1], { $unwind: '$attempts' });
-  assert.deepEqual(stages[2].$match['attempts.action'], { $in: ['refund', 'approve'] });
+  assert.deepEqual(stages[2].$match['attempts.action'], { $in: ['refund', 'approve', 'cancelRefund'] });
   assert.equal(stages[2].$match['attempts.outcome'], 'SUCCESS');
 });
 
