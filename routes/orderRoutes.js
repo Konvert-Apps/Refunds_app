@@ -28,6 +28,7 @@ router.get('/orders/:orderId/duplicate', secure, authController.requireCapabilit
 router.patch('/orders/:orderId', secure, canRefund, support.edit);
 router.post('/orders/:orderId/cancel', secure, canRefund, support.prepareCancellation,
   buildRefundContext, applyRefundRules, refundOrderByPhone);
+router.post('/orders/:orderId/cancel/retry', secure, canRefund, support.retryCancellation);
 
 router.route('/refund')
   .post(

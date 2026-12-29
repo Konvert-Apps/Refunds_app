@@ -9,7 +9,7 @@ const { refundOrderByPhone } = require('../controllers/refundsController');
 const redis = require('../utils/redisClient');
 const tenant = { _id: 'shop', shopDomain: 'example', accessToken: 'test', currency: 'INR' };
 const controller = require('../controllers/orderSupportController');
-const WebhookEvent = require('../models/webhookEvent');
+const loyalty = require('../services/loyaltyService');
 
 function response() {
   return { status(code) { this.code = code; return this; }, json(body) { this.body = body; } };
@@ -52,12 +52,41 @@ test('history is customer-scoped, paginated and filters product names and SKUs',
 test('editing shipping details never sends customer changes or arbitrary fields', async t => {
   const mock = mockShopify(t, { orderUpdate: { order: { id: '1' }, userErrors: [] } });
   await support.updateOrder(tenant, 1, {
-    customerId: 123, note: 'Updated', shippingAddress: { address1: 'Street', city: 'Delhi', countryCode: 'IN', id: 'x' },
+    customerId: 123, note: 'Updated', shippingAddress: { firstName: 'Asha', lastName: 'Rao', phone: '+91 98765 43210',
+      address1: 'Street', city: 'Delhi', countryCode: 'IN', id: 'x' },
   });
   assert.deepEqual(mock.mock.calls[0].arguments[1].variables.input, {
     id: 'gid://shopify/Order/1', note: 'Updated',
-    shippingAddress: { address1: 'Street', city: 'Delhi', countryCode: 'IN' },
+    shippingAddress: { firstName: 'Asha', lastName: 'Rao', phone: '+91 98765 43210', address1: 'Street', city: 'Delhi', countryCode: 'IN' },
   });
+});
+
+test('shipping edits need a recipient name and a plausible phone number', async t => {
+  const mock = mockShopify(t, { orderUpdate: { order: { id: '1' }, userErrors: [] } });
+  const address = { address1: 'Street', city: 'Delhi', countryCode: 'IN' };
+  await assert.rejects(support.updateOrder(tenant, 1, { shippingAddress: address }), { status: 422, message: /recipient name/ });
+  await assert.rejects(support.updateOrder(tenant, 1, { shippingAddress: { ...address, firstName: 'A', phone: '12' } }),
+    { status: 422, message: /phone/ });
+  await assert.rejects(support.updateOrder(tenant, 1, { shippingAddress: { ...address, firstName: 'A', phone: 'abc12345' } }),
+    { status: 422, message: /phone/ });
+  assert.equal(mock.mock.callCount(), 0);
+});
+
+test('shipping details can be edited on a fulfilled order but not on a cancelled one', async t => {
+  const order = { updatedAt: 'v1', cancelledAt: null, displayFulfillmentStatus: 'FULFILLED', canCancel: false };
+  t.mock.method(support, 'readOrder', async () => order);
+  const update = t.mock.method(support, 'updateOrder', async () => ({ order: { name: '#1' } }));
+  const req = { tenant, params: { orderId: '1' }, user: { _id: 'u', role: 'brand_user' },
+    body: { updatedAt: 'v1', shippingAddress: { firstName: 'A', address1: 'S', city: 'C', countryCode: 'IN' } } };
+  const res = response();
+  await controller.edit(req, res);
+  assert.equal(update.mock.callCount(), 1);
+  assert.deepEqual(res.body, { updated: true });
+  order.cancelledAt = 'now';
+  const blocked = response();
+  await controller.edit(req, blocked);
+  assert.equal(blocked.code, 409);
+  assert.equal(update.mock.callCount(), 1);
 });
 
 test('cancellation uses one Shopify mutation and a duplicate reservation blocks retry', async t => {
@@ -98,23 +127,131 @@ test('approval preserves partial items and computes the percentage from the actu
   assert.equal(res.code, 400);
 });
 
-test('ledger only returns events verified for this customer at the selected shop', async t => {
-  t.mock.method(support, 'readOrder', async () => ({ customer: { id: 'customer-A', email: 'A@example.com' } }));
-  t.mock.method(WebhookEvent, 'find', filter => {
-    assert.equal(filter.email, 'a@example.com');
-    return {
-      sort() { return this; }, limit() { return this; }, select() { return this; },
-      lean() { return [{ orderId: 1, adjustedPoint: 10, currentPoint: 20 }, { orderId: 2 }, { orderId: 3 }]; },
-    };
-  });
-  mockShopify(t, { nodes: [
-    { id: 'gid://shopify/Order/1', customer: { id: 'customer-A' }, name: '#1' },
-    { id: 'gid://shopify/Order/2', customer: { id: 'customer-B' } },
-    null,
-  ] });
+test('ledger asks the loyalty service for the order customer by their Shopify id', async t => {
+  t.mock.method(support, 'readOrder', async () => ({ customer: { id: 'gid://shopify/Customer/24480329531552' } }));
+  const ledger = t.mock.method(loyalty, 'getCashbackLedger', async () => ({ enrolled: true, entries: [] }));
   const res = response();
   await controller.getLedger({ tenant, query: {}, params: { orderId: '1' } }, res);
-  assert.deepEqual(res.body.entries.map(entry => entry.order), ['#1']);
+  assert.deepEqual(ledger.mock.calls[0].arguments, [tenant, '24480329531552']);
+  assert.equal(res.body.enrolled, true);
+});
+
+test('ledger turns loyalty failures into a clear status without leaking details', async t => {
+  t.mock.method(support, 'readOrder', async () => ({ customer: { id: 'gid://shopify/Customer/1' } }));
+  t.mock.method(loyalty, 'getCashbackLedger', async () => {
+    throw new loyalty.LoyaltyError('The cashback service rejected the portal credentials (token expired or invalid).', 502, 'auth');
+  });
+  const res = response();
+  await controller.getLedger({ tenant, query: {}, params: { orderId: '1' } }, res);
+  assert.equal(res.code, 502);
+  assert.match(res.body.error, /rejected the portal credentials/);
+});
+
+test('cancel and refund accepts a partial amount and keeps the full-refund quote check for the rest', async t => {
+  t.mock.method(support, 'readOrder', async () => ({ refundable: 500, updatedAt: 'v', canCancel: true, currency: 'INR' }));
+  const base = { reason: 'CUSTOMER', refund: true, restock: true, notify: false, updatedAt: 'v' };
+  const run = async body => {
+    const req = { tenant, params: { orderId: '1' }, user: { role: 'brand_user' }, body: { ...base, ...body } };
+    const res = response();
+    let next = false;
+    await controller.prepareCancellation(req, res, () => { next = true; });
+    return { req, res, next };
+  };
+  const partial = await run({ amount: 200.5 });
+  assert.equal(partial.next, true);
+  assert.equal(partial.req.cancellation.amount, 200.5);
+  assert.equal(partial.req.cancellation.partial, true);
+  assert.equal(partial.req.body.amount, 200.5);
+  const full = await run({ amount: 500 });
+  assert.equal(full.req.cancellation.partial, false);
+  assert.equal((await run({ amount: 0 })).res.code, 400);
+  assert.equal((await run({ amount: -5 })).res.code, 400);
+  assert.equal((await run({ amount: 10.123 })).res.code, 400);
+  assert.equal((await run({ amount: 500.01 })).res.code, 409);
+  assert.equal((await run({ amount: 100, updatedAt: 'stale' })).res.code, 409);
+});
+
+function cancellationFixture(t, { cancelResult } = {}) {
+  const { submit } = require('../services/orderCancellation');
+  const calls = [];
+  t.mock.method(axios, 'post', async (url, body) => {
+    calls.push(['cancel', body.variables.refund]);
+    if (cancelResult instanceof Error) throw cancelResult;
+    return { data: { data: { orderCancel: cancelResult || { job: { id: 'job-1', done: false }, orderCancelUserErrors: [] } } } };
+  });
+  const record = { amount: 200, saves: 0, deleted: false, async save() { this.saves += 1; }, async deleteOne() { this.deleted = true; } };
+  t.mock.method(Cancellation, 'create', async data => Object.assign(record, data));
+  const req = { tenant, user: { _id: 'actor' }, body: { orderId: '1' } };
+  const order = { refundable: 500, totalRefundedSet: { shopMoney: { amount: '0' } } };
+  const options = { refund: true, partial: true, amount: 200, reason: 'CUSTOMER', restock: true, notify: false, note: 'n' };
+  return { submit, calls, record, req, order, options };
+}
+
+test('partial cancellation refunds first, then cancels without a refund', async t => {
+  const { submit, calls, record, req, order, options } = cancellationFixture(t);
+  const refunded = [];
+  const result = await submit(req, order, options, {
+    refundAmount: async (shop, orderId, amount) => { refunded.push([orderId, amount, calls.length]); },
+  });
+  assert.deepEqual(refunded, [['1', 200, 0]], 'the refund must happen before any cancel call');
+  assert.deepEqual(calls, [['cancel', { originalPaymentMethodsRefund: false }]]);
+  assert.equal(result.status, 'processing');
+  assert.equal(result.partial, true);
+  assert.equal(record.phase, 'cancelling');
+  assert.equal(record.amount, 200);
+});
+
+test('a refund Shopify rejects outright cancels nothing and frees the order', async t => {
+  const { submit, calls, record, req, order, options } = cancellationFixture(t);
+  await assert.rejects(submit(req, order, options, {
+    refundAmount: async () => { throw Object.assign(new Error('bad'), { response: { code: 422 } }); },
+  }), { status: 422, message: /not cancelled/ });
+  assert.equal(calls.length, 0);
+  assert.equal(record.deleted, true);
+});
+
+test('an uncertain refund result keeps the reservation for review and never cancels', async t => {
+  const { submit, calls, record, req, order, options } = cancellationFixture(t);
+  await assert.rejects(submit(req, order, options, {
+    refundAmount: async () => { throw new Error('socket hang up'); },
+  }), { status: 502, message: /uncertain/ });
+  assert.equal(calls.length, 0);
+  assert.equal(record.deleted, false);
+  assert.equal(record.status, 'review');
+});
+
+test('if the cancel step fails after the refund, the record stays in review for a retry', async t => {
+  const { submit, record, req, order, options } = cancellationFixture(t, { cancelResult: new Error('timeout') });
+  await assert.rejects(submit(req, order, options, { refundAmount: async () => {} }), { status: 502, message: /refund was issued/ });
+  assert.equal(record.deleted, false);
+  assert.equal(record.status, 'review');
+  assert.equal(record.phase, 'cancelling');
+});
+
+test('retrying a cancellation only runs the cancel step, and only for a refunded partial record', async t => {
+  const { retryCancel } = require('../services/orderCancellation');
+  const calls = [];
+  t.mock.method(Cancellation, 'updateOne', async () => ({ modifiedCount: 1 }));
+  t.mock.method(axios, 'post', async (url, body) => {
+    if (body.variables.refund) {
+      calls.push(body.variables.refund);
+      return { data: { data: { orderCancel: { job: { id: 'job-2', done: false }, orderCancelUserErrors: [] } } } };
+    }
+    // the order read that decides whether the cancel step may run
+    return { data: { data: { order: {
+      id: 'o', name: '#1', updatedAt: 'v', cancelledAt: null, displayFulfillmentStatus: 'UNFULFILLED',
+      totalReceivedSet: { shopMoney: { amount: '500', currencyCode: 'INR' } },
+      totalRefundedSet: { shopMoney: { amount: '200' } }, fulfillments: [], shippingAddress: null,
+    } } } };
+  });
+  const record = { _id: 'r', orderId: '1', status: 'review', partial: true, phase: 'cancelling', refund: true,
+    amount: 200, reason: 'CUSTOMER', async save() {} };
+  const result = await retryCancel({ tenant }, record);
+  assert.deepEqual(calls, [{ originalPaymentMethodsRefund: false }]);
+  assert.equal(result.status, 'processing');
+  await assert.rejects(retryCancel({ tenant }, { ...record, status: 'processing' }), { status: 409 });
+  await assert.rejects(retryCancel({ tenant }, { ...record, partial: false }), { status: 409 });
+  await assert.rejects(retryCancel({ tenant }, null), { status: 409 });
 });
 
 test('paid cancellations without refund require admin access and all cancellations require a fresh quote', async t => {

@@ -1,9 +1,8 @@
-﻿const { Types } = require('mongoose');
-const support = require('../services/orderSupport');
+﻿const support = require('../services/orderSupport');
 const cancellations = require('../services/orderCancellation');
+const loyalty = require('../services/loyaltyService');
 const Cancellation = require('../models/orderCancellationModel');
-const WebhookEvent = require('../models/webhookEvent');
-const { toGid, toNumericId } = require('../services/shopifyGraphql');
+const { toNumericId } = require('../services/shopifyGraphql');
 const { logUserAudit } = require('../utils/logUserAudit');
 const { can } = require('../utils/roles');
 
@@ -43,33 +42,12 @@ exports.getHistory = handler(async (req, res) => {
   res.json({ ...history, allOrders });
 });
 
+// Cashback history comes from the Konvert loyalty app (services/loyaltyService.js).
+// LoyaltyError carries an HTTP status, which `handler` turns into a JSON error.
 exports.getLedger = handler(async (req, res) => {
   const { customer } = await support.readOrder(req.tenant, req.params.orderId);
-  if (!customer?.id || !customer.email) return res.status(422).json({ error: 'No customer email is available for matching rewards.' });
-  const filter = { email: customer.email.toLowerCase() };
-  if (req.query.cursor) {
-    if (!Types.ObjectId.isValid(req.query.cursor)) return res.status(400).json({ error: 'Invalid ledger cursor.' });
-    filter._id = { $lt: new Types.ObjectId(req.query.cursor) };
-  }
-  const rows = await WebhookEvent.find(filter).sort({ _id: -1 }).limit(51)
-    .select('adjustedPoint currentPoint type reason orderId createdAtSrc expiryDate').lean();
-  const page = rows.slice(0, 50);
-  const ids = [...new Set(page.map(row => toGid('Order', row.orderId)))];
-  const verified = new Map();
-  // Legacy webhooks have no tenant identifier. Match the order and customer in the selected shop.
-  if (ids.length) {
-    const nodes = await support.request(req.tenant, `query MatchOrders($ids: [ID!]!) {
-      nodes(ids: $ids) { ... on Order { id name customer { id } } }
-    }`, { ids }, 'nodes');
-    for (const node of nodes) {
-      if (node?.customer?.id === customer.id) verified.set(toNumericId(node.id), node.name);
-    }
-  }
-  const entries = page.filter(row => verified.has(row.orderId)).map(row => ({
-    id: row._id, order: verified.get(row.orderId), type: row.type, reason: row.reason,
-    at: row.createdAtSrc, expires: row.expiryDate, change: String(row.adjustedPoint), balance: String(row.currentPoint),
-  }));
-  res.json({ entries, next: rows.length > 50 ? page[49]._id : null });
+  if (!customer?.id) return res.status(422).json({ error: 'This order has no linked customer.' });
+  res.json(await loyalty.getCashbackLedger(req.tenant, String(toNumericId(customer.id))));
 });
 
 exports.duplicate = handler(async (req, res) => {
@@ -81,14 +59,17 @@ exports.edit = handler(async (req, res) => {
   if (!order.updatedAt || order.updatedAt !== req.body?.updatedAt) {
     return res.status(409).json({ error: 'This order changed. Reload the details before editing.' });
   }
-  if (order.cancelledAt || (req.body.shippingAddress && !order.canCancel)) {
-    return res.status(409).json({ error: 'Shipping details can only be changed before fulfillment.' });
+  if (order.cancelledAt) {
+    return res.status(409).json({ error: 'A cancelled order can no longer be edited.' });
   }
   const result = await support.updateOrder(req.tenant, req.params.orderId, req.body);
+  // Shipping details may be changed after fulfillment too: that updates the Shopify order record only.
+  const fulfilled = order.displayFulfillmentStatus !== 'UNFULFILLED';
   await logUserAudit({
     actorId: req.user._id, tenantId: req.tenant._id, req, action: 'ORDER_UPDATED',
     meta: { orderId: req.params.orderId, orderName: result.order.name,
-      detail: Object.keys(req.body).filter(key => ['note', 'shippingAddress'].includes(key)).join(', ') },
+      detail: Object.keys(req.body).filter(key => ['note', 'shippingAddress'].includes(key)).join(', ') +
+        (fulfilled ? ' (order already fulfilled)' : '') },
   });
   res.json({ updated: true });
 });
@@ -106,15 +87,28 @@ exports.prepareCancellation = handler(async (req, res, next) => {
   if (!order.canCancel || (refund && order.refundable <= 0)) {
     return res.status(409).json({ error: 'This order is no longer eligible for the selected cancellation.' });
   }
-  if (!order.updatedAt || amount !== order.refundable || req.body.updatedAt !== order.updatedAt) {
+  // Cancel + refund may refund less than the refundable total (a partial refund). Without a
+  // refund the amount is just the quote the agent reviewed and must still match.
+  if (refund && (!Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) / 100 !== amount)) {
+    return res.status(400).json({ error: 'Enter a refund amount greater than 0 with at most two decimals.' });
+  }
+  const amountOk = refund ? amount <= order.refundable : amount === order.refundable;
+  if (!order.updatedAt || !amountOk || req.body.updatedAt !== order.updatedAt) {
     return res.status(409).json({ error: 'Order details changed. Refresh and review the amount again.' });
   }
-  const options = { refund, reason, restock, notify, amount, currency: order.currency, updatedAt: order.updatedAt,
+  const options = { refund, reason, restock, notify, amount, partial: refund && amount < order.refundable,
+    currency: order.currency, updatedAt: order.updatedAt,
     note: typeof note === 'string' ? note.trim().slice(0, 500) : '' };
   req.body = { orderId: req.params.orderId, amount, note: options.note };
   req.cancellation = options;
   req.supportOrder = order;
   if (refund) return next();
   res.status(202).json({ operation: await cancellations.submit(req, order, options) });
+});
+
+// Retry only the cancel step of a partial cancellation whose refund already succeeded.
+exports.retryCancellation = handler(async (req, res) => {
+  const record = await Cancellation.findOne({ tenant: req.tenant._id, orderId: req.params.orderId });
+  res.status(202).json({ operation: await cancellations.retryCancel(req, record) });
 });
 

@@ -432,6 +432,27 @@ exports.refundOrderByPhone = async (req, res) => {
   }
 };
 
+// Amount-only refund, used as the first step of "cancel with a partial refund"
+// (Shopify's orderCancel can only refund in full). Rules and approvals have already run.
+async function refundAmountOnly(tenant, orderId, amount, note) {
+  const transactions = await getOrderTransactions(tenant, orderId);
+  const sale = transactions.find(t => t.status === 'success' && ['sale', 'capture'].includes(t.kind));
+  if (!sale) throw Object.assign(new Error('No successful payment found for this order.'), { status: 422 });
+  await shopifyRest(tenant).post({
+    path: `orders/${orderId}/refunds`,
+    type: 'application/json',
+    data: {
+      refund: {
+        transactions: [{ parent_id: sale.id, amount: Number(amount).toFixed(2), kind: 'refund', gateway: sale.gateway }],
+        order_id: orderId,
+        note: note || 'Partial refund before cancellation',
+        notify: false, // the cancellation notice (if enabled) is the customer's one email
+      },
+    },
+  });
+}
+exports.refundAmountOnly = refundAmountOnly;
+
 function refundError(res, err) {
   if (err.status) return res.status(err.status).json({ error: err.message });
   console.error('Refund processing failed:', err.message);
@@ -661,7 +682,9 @@ exports.approvePendingRefund = async (req, res) => {
     req.body = { orderId, lineItems, amount, note: payload.note };
     if (payload.cancellation) {
       const order = await readOrder(req.tenant, orderId);
-      if (!order.canCancel || order.refundable !== amount || order.updatedAt !== payload.cancellation.updatedAt) {
+      // A partial cancellation refunds less than the refundable total; a full one must match it exactly.
+      const quoteOk = payload.cancellation.partial ? amount > 0 && amount <= order.refundable : order.refundable === amount;
+      if (!order.canCancel || !quoteOk || order.updatedAt !== payload.cancellation.updatedAt) {
         return res.status(409).json({ error: 'The order changed since submission. Review it again.' });
       }
       req.cancellation = payload.cancellation;

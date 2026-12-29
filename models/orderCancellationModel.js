@@ -10,6 +10,11 @@ const cancellation = new Schema({
   lastCheckedAt: Date,
   status: { type: String, enum: ['submitting', 'processing', 'completed', 'review'], required: true },
   refund: Boolean,
+  // Partial refund + cancel: refunded first (phase 'refunding'), then cancelled without refund.
+  partial: { type: Boolean, default: false },
+  phase: { type: String, enum: ['refunding', 'cancelling'] },
+  restock: Boolean,
+  notify: Boolean,
   amount: Number,
   previousRefunded: Number,
   currency: String,

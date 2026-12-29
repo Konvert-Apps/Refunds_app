@@ -1,6 +1,6 @@
 ﻿import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Banner, BlockStack, Button, Checkbox, Divider, InlineGrid, InlineStack, Select, Text, TextField } from '@shopify/polaris';
+import { Banner, BlockStack, Button, Checkbox, ChoiceList, Divider, InlineGrid, InlineStack, Select, Text, TextField } from '@shopify/polaris';
 import { toast } from 'sonner';
 import api from '../apiClient';
 import { useAuth } from '../auth/AuthContext';
@@ -37,7 +37,14 @@ interface Order {
 }
 interface Support {
   order: Order;
-  operation: { status: 'submitting' | 'processing' | 'completed' | 'review'; refund: boolean } | null;
+  operation: {
+    status: 'submitting' | 'processing' | 'completed' | 'review';
+    refund: boolean;
+    amount?: number;
+    currency?: string;
+    partial?: boolean;
+    phase?: 'refunding' | 'cancelling' | null;
+  } | null;
 }
 const reasons = [
   { label: 'Select a reason', value: '' },
@@ -104,21 +111,40 @@ function EditDetails({ order, save, busy }: { order: Order; save: (body: object)
       </BlockStack>
     );
   }
+  const fulfilled = order.displayFulfillmentStatus !== 'UNFULFILLED';
+  const group = (title: string, keys: (keyof Address)[]) => address && (
+    <BlockStack gap="200">
+      <Text as="h4" variant="headingSm">{title}</Text>
+      <InlineGrid columns={{ xs: 1, sm: 2 }} gap="200">
+        {keys.map(key => (
+          <TextField key={key} label={fields[key]} value={address[key] || ''} autoComplete="off"
+            onChange={value => setAddress({ ...address, [key]: key === 'countryCode' ? value.toUpperCase() : value })} />
+        ))}
+      </InlineGrid>
+    </BlockStack>
+  );
   return (
     <BlockStack gap="300">
       <Text as="h3" variant="headingMd">Edit order details</Text>
-      {address && order.canCancel && (
-        <InlineGrid columns={{ xs: 1, sm: 2 }} gap="200">
-          {(Object.keys(fields) as (keyof Address)[]).map(key => (
-            <TextField key={key} label={fields[key]} value={address[key] || ''} autoComplete="off"
-              onChange={value => setAddress({ ...address, [key]: key === 'countryCode' ? value.toUpperCase() : value })} />
-          ))}
-        </InlineGrid>
+      {address && fulfilled && (
+        <Banner tone="warning">
+          This order is already {statusLabel(order.displayFulfillmentStatus).toLowerCase()}. Changing the recipient or address
+          updates the order record in Shopify only; it does not redirect a parcel that has shipped.
+        </Banner>
       )}
+      {group('Recipient', ['firstName', 'lastName', 'phone'])}
+      {group('Address', ['company', 'address1', 'address2', 'city', 'provinceCode', 'zip', 'countryCode'])}
       <TextField label="Order note" value={note} onChange={setNote} multiline={3} autoComplete="off" />
       <InlineStack><Button variant="primary" disabled={!changed.length && !noteChanged} onClick={() => setReviewing(true)}>Review changes</Button></InlineStack>
     </BlockStack>
   );
+}
+
+// A refund amount is valid when it is above zero, within what is refundable, and has at most two decimals.
+function parseRefundAmount(text: string, refundable: number): number | null {
+  if (!/^\d+(\.\d{1,2})?$/.test(text.trim())) return null;
+  const value = Number(text);
+  return value > 0 && value <= refundable ? value : null;
 }
 
 function CancelOrder({ order, refund, busy, submit }: { order: Order; refund: boolean; busy: boolean; submit: (body: object) => void }) {
@@ -127,26 +153,52 @@ function CancelOrder({ order, refund, busy, submit }: { order: Order; refund: bo
   const [notify, setNotify] = useState(true);
   const [restock, setRestock] = useState(true);
   const [confirmed, setConfirmed] = useState(false);
-  const amount = money({ amount: String(order.refundable), currencyCode: order.currency });
+  const [mode, setMode] = useState<'full' | 'partial'>('full');
+  const [partialText, setPartialText] = useState('');
+  const format = (value: number) => money({ amount: String(value), currencyCode: order.currency });
+  const partialValue = parseRefundAmount(partialText, order.refundable);
+  // Refunding the whole refundable balance is the same as a full refund.
+  const amountValue = !refund ? order.refundable : mode === 'full' ? order.refundable : partialValue;
+  const isPartial = refund && amountValue !== null && amountValue < order.refundable;
+  const amount = amountValue === null ? '' : format(amountValue);
   const title = refund ? 'Cancel and refund' : 'Cancel order';
   return (
     <BlockStack gap="300">
       <Text as="h3" variant="headingMd">{title} · {order.name}</Text>
       <Text as="p">{statusLabel(order.displayFinancialStatus)} · {statusLabel(order.displayFulfillmentStatus)}</Text>
+      {refund && (
+        <BlockStack gap="200">
+          <ChoiceList title="Refund amount" selected={[mode]} disabled={busy}
+            onChange={([value]) => { setMode(value as 'full' | 'partial'); setConfirmed(false); }}
+            choices={[
+              { label: 'Full refund · ' + format(order.refundable), value: 'full' },
+              { label: 'Partial refund', value: 'partial' },
+            ]} />
+          {mode === 'partial' && (
+            <TextField label="Amount to refund" type="number" value={partialText} autoComplete="off" disabled={busy}
+              prefix={order.currency} min={0.01} max={order.refundable} step={0.01}
+              onChange={value => { setPartialText(value); setConfirmed(false); }}
+              helpText={'Up to ' + format(order.refundable) + '. The order is cancelled after this amount is refunded.'}
+              error={partialText && partialValue === null ? 'Enter an amount above 0, up to ' + format(order.refundable) + ', with at most two decimals.' : undefined} />
+          )}
+        </BlockStack>
+      )}
       <Banner tone="warning">
-        {refund ? 'Refund ' + amount + ' to the original payment method. Refund rules apply.'
-          : order.refundable > 0 ? 'The customer will receive no refund. ' + amount + ' will remain refundable.'
+        {refund ? (isPartial ? 'Refund ' + amount + ' to the original payment method, then cancel the order. '
+          + format(order.refundable - (amountValue ?? 0)) + ' is not refunded. Refund rules apply.'
+          : 'Refund ' + amount + ' to the original payment method. Refund rules apply.')
+          : order.refundable > 0 ? 'The customer will receive no refund. ' + format(order.refundable) + ' will remain refundable.'
             : 'No payment will be refunded. Shopify voids any outstanding authorization.'}
       </Banner>
       <Select label="Cancellation reason" options={reasons} value={reason} onChange={setReason} disabled={busy} />
       <TextField label="Staff note" value={note} onChange={setNote} autoComplete="off" maxLength={500} disabled={busy} />
       <Checkbox label="Restock items" checked={restock} onChange={setRestock} disabled={busy} />
       <Checkbox label="Notify customer" checked={notify} onChange={setNotify} disabled={busy} />
-      <Checkbox label={'I confirm cancellation of ' + order.name + (refund ? ' and a refund of ' + amount : ' without a refund')}
-        checked={confirmed} onChange={setConfirmed} disabled={busy} />
+      <Checkbox label={'I confirm cancellation of ' + order.name + (refund ? ' and a ' + (isPartial ? 'partial ' : '') + 'refund of ' + amount : ' without a refund')}
+        checked={confirmed} onChange={setConfirmed} disabled={busy || amountValue === null} />
       <InlineStack>
-        <Button variant="primary" tone="critical" loading={busy} disabled={!confirmed || !reason}
-          onClick={() => submit({ refund, reason, note, notify, restock, amount: order.refundable, updatedAt: order.updatedAt })}>
+        <Button variant="primary" tone="critical" loading={busy} disabled={!confirmed || !reason || amountValue === null}
+          onClick={() => submit({ refund, reason, note, notify, restock, amount: amountValue, updatedAt: order.updatedAt })}>
           {title}
         </Button>
       </InlineStack>
@@ -212,18 +264,38 @@ export function OrderSupport({ orderId, onLocked }: { orderId: number; onLocked:
     }
   }
 
+  async function retryCancel() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await api.post(base + '/cancel/retry');
+      setData(current => current && { ...current, operation: result.data.operation });
+      setRevision(value => value + 1);
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not retry the cancellation.'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!data) return error ? <Banner tone="critical">{error}</Banner> : <Text as="p" tone="subdued">Loading delivery and actions…</Text>;
   const { order, operation } = data;
   const locked = !!operation || !!order.cancelledAt || !!notice;
+  // A partial refund went through but the cancel step did not: only the cancellation is left to retry.
+  const refundedNotCancelled = operation?.status === 'review' && operation.partial && operation.phase === 'cancelling';
   return (
     <BlockStack gap="300">
       {error && <Banner tone="critical">{error}</Banner>}
       {notice && <Banner tone="info">{notice}</Banner>}
       {operation && (
         <Banner tone={operation.status === 'completed' ? 'success' : operation.status === 'review' ? 'critical' : 'info'}>
-          {operation.status === 'completed' ? (operation.refund ? 'Order cancelled and refunded.' : 'Order cancelled.')
-            : operation.status === 'review' ? 'Check cancellation and payment status in Shopify before taking further action.'
-              : 'Shopify is processing the cancellation.'}
+          {operation.status === 'completed' ? (operation.refund ? (operation.partial ? 'Order cancelled and partially refunded.' : 'Order cancelled and refunded.') : 'Order cancelled.')
+            : refundedNotCancelled ? 'The refund' + (operation.amount != null ? ' of ' + money({ amount: String(operation.amount), currencyCode: operation.currency || order.currency }) : '')
+              + ' was issued, but the order has not been cancelled yet.'
+              : operation.status === 'review' ? 'Check cancellation and payment status in Shopify before taking further action.'
+                : operation.partial && operation.phase === 'refunding' ? 'Shopify is processing the partial refund.'
+                  : 'Shopify is processing the cancellation.'}
         </Banner>
       )}
       {view !== 'main' && <InlineStack><Button disabled={busy} onClick={() => { setView('main'); setError(''); }}>Back to order</Button></InlineStack>}
@@ -240,6 +312,7 @@ export function OrderSupport({ orderId, onLocked }: { orderId: number; onLocked:
             {can('refund') && order.canCancel && !locked && order.refundable > 0 && (
               <Button tone="critical" onClick={() => setView('refund')}>Cancel and refund</Button>
             )}
+            {refundedNotCancelled && can('refund') && <Button tone="critical" loading={busy} onClick={retryCancel}>Retry cancellation</Button>}
             {processing && error && <Button onClick={() => setRevision(value => value + 1)}>Refresh status</Button>}
           </InlineStack>
           <Divider />

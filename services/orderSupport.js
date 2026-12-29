@@ -110,8 +110,17 @@ async function updateOrder(tenant, id, body) {
       const value = body.shippingAddress[key];
       if (typeof value === 'string') address[key] = value.trim();
     }
+    if (!address.firstName && !address.lastName) {
+      throw Object.assign(new Error('Enter the recipient name.'), { status: 422 });
+    }
     if (!address.address1 || !address.city || !/^[A-Z]{2}$/.test(address.countryCode)) {
       throw Object.assign(new Error('Enter a street address, city and two-letter country code.'), { status: 422 });
+    }
+    if (address.phone) {
+      const digits = address.phone.replace(/\D/g, '').length;
+      if (!/^\+?[0-9 ()-]+$/.test(address.phone) || digits < 7 || digits > 15) {
+        throw Object.assign(new Error('Enter a valid phone number (7 to 15 digits).'), { status: 422 });
+      }
     }
     input.shippingAddress = address;
   }

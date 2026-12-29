@@ -270,7 +270,7 @@ export default function AdminActivity() {
                 <IndexTable.Cell>{r.shop || '—'}</IndexTable.Cell>
                 <IndexTable.Cell>{r.amount == null ? '—' : money({ amount: String(r.amount), currencyCode: 'INR' })}</IndexTable.Cell>
                 <IndexTable.Cell>
-                  {r.action === 'cancelRefund' ? <Badge tone="info">Cancelled and refunded</Badge> : r.action === 'approve' ? <Badge tone="info">Approved</Badge> : r.partial ? <Badge tone="attention">Partial</Badge> : <Badge>Full</Badge>}
+                  {r.action === 'cancelRefund' ? <Badge tone="info">{r.partial ? 'Cancelled, partially refunded' : 'Cancelled and refunded'}</Badge> : r.action === 'approve' ? <Badge tone="info">Approved</Badge> : r.partial ? <Badge tone="attention">Partial</Badge> : <Badge>Full</Badge>}
                 </IndexTable.Cell>
                 <IndexTable.Cell>{r.agent || '—'}</IndexTable.Cell>
                 <IndexTable.Cell>

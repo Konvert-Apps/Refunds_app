@@ -209,7 +209,7 @@ const CSV_COLUMNS = [
   ['Order ID', (r) => r.orderId],
   ['Shop', (r) => r.shop],
   ['Amount', (r) => (r.amount == null ? '' : r.amount)],
-  ['Type', (r) => (r.action === 'cancelRefund' ? 'Cancelled and refunded' : r.action === 'approve' ? 'Approved' : r.partial ? 'Partial' : 'Full')],
+  ['Type', (r) => (r.action === 'cancelRefund' ? (r.partial ? 'Cancelled, partially refunded' : 'Cancelled and refunded') : r.action === 'approve' ? 'Approved' : r.partial ? 'Partial' : 'Full')],
   ['Agent', (r) => r.agent],
   ['Note', (r) => r.note],
 ];
