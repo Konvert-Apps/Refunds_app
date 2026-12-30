@@ -87,8 +87,9 @@ function Delivery({ order }: { order: Order }) {
   );
 }
 
-function EditDetails({ order, save, busy }: { order: Order; save: (body: object) => void; busy: boolean }) {
-  const [address, setAddress] = useState(order.shippingAddress);
+function EditDetails({ order, save, busy, noteOnly = false }: { order: Order; save: (body: object) => void; busy: boolean; noteOnly?: boolean }) {
+  // Roles without `refund` may change the note only, so the address is never loaded into the form.
+  const [address, setAddress] = useState(noteOnly ? null : order.shippingAddress);
   const [note, setNote] = useState(order.note || '');
   const [reviewing, setReviewing] = useState(false);
   const changed = address ? (Object.keys(fields) as (keyof Address)[]).filter(key =>
@@ -305,8 +306,8 @@ export function OrderSupport({ orderId, onLocked }: { orderId: number; onLocked:
             {order.customer && <Button onClick={() => setView('history')}>Customer history</Button>}
             {order.customer && <Button onClick={() => setView('ledger')}>Cashback ledger</Button>}
             {can('draftOrders') && <Button loading={busy} onClick={() => act()}>Duplicate order</Button>}
-            {can('refund') && !locked && <Button onClick={() => setView('edit')}>Edit details</Button>}
-            {can('refund') && (can('cancelOrder') || order.refundable === 0) && order.canCancel && !locked && (
+            {can('editOrderNote') && !locked && <Button onClick={() => setView('edit')}>{can('refund') ? 'Edit details' : 'Edit note'}</Button>}
+            {(can('refund') || can('cancelOrder')) && (can('cancelOrder') || order.refundable === 0) && order.canCancel && !locked && (
               <Button tone="critical" onClick={() => setView('cancel')}>Cancel order</Button>
             )}
             {can('refund') && order.canCancel && !locked && order.refundable > 0 && (
@@ -323,7 +324,7 @@ export function OrderSupport({ orderId, onLocked }: { orderId: number; onLocked:
           {order.note && <Text as="p">Order note · {order.note}</Text>}
         </>
       )}
-      {view === 'edit' && <EditDetails order={order} busy={busy} save={act} />}
+      {view === 'edit' && <EditDetails order={order} busy={busy} save={act} noteOnly={!can('refund')} />}
       {(view === 'cancel' || view === 'refund') && <CancelOrder order={order} refund={view === 'refund'} busy={busy} submit={act} />}
       {(view === 'history' || view === 'ledger') && <CustomerHistory orderId={orderId} ledger={view === 'ledger'} />}
       <Divider />

@@ -14,6 +14,16 @@ const {
   ALL_ROLES,
 } = require("../utils/roles");
 
+test("customer_support_agent can view, cancel an order and edit its note, nothing else", () => {
+  assert.deepEqual(permissionsFor("customer_support_agent").sort(), ["cancelOrder", "editOrderNote", "viewOrders"]);
+  assert.equal(can("customer_support_agent", "refund"), false);
+  assert.equal(can("customer_support_agent", "approveRefund"), false);
+  assert.equal(can("customer_support_agent", "draftOrders"), false);
+  assert.equal(can("customer_support_agent", "manageRules"), false);
+  assert.equal(canManageTarget("brand_admin", "customer_support_agent"), true);
+  assert.equal(canManageTarget("brand_user", "customer_support_agent"), false);
+});
+
 test("brand_viewer can only search and view", () => {
   assert.deepEqual(permissionsFor("brand_viewer"), ["viewOrders"]);
   assert.equal(can("brand_viewer", "refund"), false);
@@ -95,8 +105,8 @@ test("legacy roles are never assignable", () => {
 test("who may assign which role", () => {
   assert.deepEqual(assignableRolesFor("global_admin").sort(), [...NEW_ROLES].sort());
   assert.deepEqual(assignableRolesFor("platform_admin").sort(), [...NEW_ROLES].sort());
-  assert.deepEqual(assignableRolesFor("brand_admin").sort(), ["brand_user", "brand_viewer"]);
-  assert.deepEqual(assignableRolesFor("super_admin").sort(), ["brand_user", "brand_viewer"]);
+  assert.deepEqual(assignableRolesFor("brand_admin").sort(), ["brand_user", "brand_viewer", "customer_support_agent"]);
+  assert.deepEqual(assignableRolesFor("super_admin").sort(), ["brand_user", "brand_viewer", "customer_support_agent"]);
   assert.deepEqual(assignableRolesFor("brand_user"), []);
   assert.deepEqual(assignableRolesFor("brand_viewer"), []);
   assert.deepEqual(assignableRolesFor("refund_agent"), []);

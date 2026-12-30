@@ -55,6 +55,9 @@ exports.duplicate = handler(async (req, res) => {
 });
 
 exports.edit = handler(async (req, res) => {
+  if (req.body?.shippingAddress !== undefined && !can(req.user.role, 'refund')) {
+    return res.status(403).json({ error: 'You can edit the order note only.' });
+  }
   const order = await support.readOrder(req.tenant, req.params.orderId);
   if (!order.updatedAt || order.updatedAt !== req.body?.updatedAt) {
     return res.status(409).json({ error: 'This order changed. Reload the details before editing.' });
@@ -79,6 +82,9 @@ exports.prepareCancellation = handler(async (req, res, next) => {
   if (!['CUSTOMER', 'DECLINED', 'FRAUD', 'INVENTORY', 'OTHER', 'STAFF'].includes(reason) ||
     [refund, restock, notify].some(value => typeof value !== 'boolean')) {
     return res.status(400).json({ error: 'Choose a cancellation reason and confirm the options.' });
+  }
+  if (refund && !can(req.user.role, 'refund')) {
+    return res.status(403).json({ error: 'You do not have permission to refund an order.' });
   }
   const order = await support.readOrder(req.tenant, req.params.orderId);
   if (!refund && order.refundable > 0 && !can(req.user.role, 'cancelOrder')) {

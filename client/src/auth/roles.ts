@@ -4,6 +4,7 @@
 export type Capability =
   | 'viewOrders'
   | 'refund'
+  | 'editOrderNote'
   | 'approveRefund'
   | 'cancelOrder'
   | 'manageRules'
@@ -14,7 +15,7 @@ export type Capability =
   | 'manageTenants'
   | 'maintenance';
 
-export const NEW_ROLES = ['global_admin', 'brand_admin', 'brand_user', 'brand_viewer'] as const;
+export const NEW_ROLES = ['global_admin', 'brand_admin', 'brand_user', 'brand_viewer', 'customer_support_agent'] as const;
 export const LEGACY_ROLES = ['platform_admin', 'super_admin', 'user_admin', 'refund_agent'] as const;
 export type RoleName = (typeof NEW_ROLES)[number] | (typeof LEGACY_ROLES)[number];
 
@@ -26,6 +27,7 @@ export const ROLE_LABELS: Record<string, string> = {
   brand_admin: 'Brand Admin',
   brand_user: 'Brand User',
   brand_viewer: 'Brand Viewer',
+  customer_support_agent: 'Customer Support Agent',
   platform_admin: 'Platform Admin (legacy)',
   super_admin: 'Super Admin (legacy)',
   user_admin: 'User Admin (legacy)',

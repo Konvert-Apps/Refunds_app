@@ -271,6 +271,25 @@ test('paid cancellations without refund require admin access and all cancellatio
   assert.equal(req.cancellation.amount, 500);
 });
 
+test('customer_support_agent may cancel without a refund but never refund or edit the address', async t => {
+  t.mock.method(support, 'readOrder', async () => ({ refundable: 500, updatedAt: 'v', canCancel: true }));
+  const res = response();
+  const req = { tenant, params: { orderId: '1' }, user: { role: 'customer_support_agent' },
+    body: { reason: 'CUSTOMER', refund: true, restock: true, notify: true, amount: 500, updatedAt: 'v' } };
+  await controller.prepareCancellation(req, res, () => assert.fail('must not reach the refund pipeline'));
+  assert.equal(res.code, 403);
+  // refund:false passes the role check and the paid-order check (cancelOrder), reaching submit
+  t.mock.method(Cancellation, 'findOne', async () => null);
+  req.body.refund = false;
+  const res2 = response();
+  await controller.prepareCancellation(req, res2).catch(() => {});
+  assert.notEqual(res2.code, 403);
+  const editRes = response();
+  await controller.edit({ tenant, params: { orderId: '1' }, user: { role: 'customer_support_agent' },
+    body: { updatedAt: 'v', shippingAddress: { address1: 'x' } } }, editRes);
+  assert.equal(editRes.code, 403);
+});
+
 test('a completed Shopify job alone does not prove a refund succeeded', async t => {
   const { reconcile } = require('../services/orderCancellation');
   mockShopify(t, { job: { done: true } });

@@ -196,6 +196,16 @@ exports.requireCapability = (capability) => {
   };
 };
 
+// Passes when the role has at least one of the capabilities.
+exports.requireAnyCapability = (...capabilities) => {
+  return (req, res, next) => {
+    if (!capabilities.some((capability) => can(req.user?.role, capability))) {
+      return next(new AppError('You do not have permission to perform this action', 403));
+    }
+    next();
+  };
+};
+
 // ---------------- Forgot Password ----------------
 exports.forgotPassword = catchAsync(async (req, res, next) => {
   // 1) Get user

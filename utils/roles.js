@@ -2,7 +2,11 @@
 // The frontend never re-implements this table: /users/me returns `permissions`.
 
 // Current roles. Assignable to users from now on.
-const NEW_ROLES = ["global_admin", "brand_admin", "brand_user", "brand_viewer"];
+const NEW_ROLES = ["global_admin", "brand_admin", "brand_user", "brand_viewer", "customer_support_agent"];
+
+// Store-locked support role: may view orders, cancel an order (no refund) and edit
+// the order note. Deliberately absent from `refund` and everything else below.
+const SUPPORT_ROLES = ["customer_support_agent"];
 
 // Deprecated roles. Existing users keep them and keep today's access, but they
 // can no longer be assigned to anyone.
@@ -25,10 +29,13 @@ const CAPABILITIES = {
   // search orders, order detail + timeline, cashback preview
   viewOrders: ALL_ROLES,
   // process a refund, add an order comment
-  refund: [...NEW_ROLES.filter((r) => r !== "brand_viewer"), ...LEGACY_ROLES],
+  refund: [...NEW_ROLES.filter((r) => r !== "brand_viewer" && !SUPPORT_ROLES.includes(r)), ...LEGACY_ROLES],
+  // change an order's note (shipping details need `refund`)
+  editOrderNote: [...NEW_ROLES.filter((r) => r !== "brand_viewer"), ...LEGACY_ROLES],
   // approve/deny pending refunds, and skip the approval requirement
   approveRefund: ["global_admin", "brand_admin", "super_admin"],
-  cancelOrder: ["global_admin", "brand_admin", "platform_admin", "super_admin"],
+  // cancel an order without refunding it
+  cancelOrder: ["global_admin", "brand_admin", "platform_admin", "super_admin", ...SUPPORT_ROLES],
   manageRules: ["global_admin", "brand_admin", "brand_user", ...LEGACY_ADMINS],
   draftOrders: ["global_admin", "brand_admin", "brand_user", ...LEGACY_ADMINS],
   // activity page, refund stats, audit log
@@ -87,7 +94,7 @@ function isGlobalAdminLike(role) {
 function assignableRolesFor(actorRole) {
   const role = norm(actorRole);
   if (role === "global_admin" || role === "platform_admin") return [...NEW_ROLES];
-  if (can(role, "manageUsers")) return ["brand_user", "brand_viewer"];
+  if (can(role, "manageUsers")) return ["brand_user", "brand_viewer", ...SUPPORT_ROLES];
   return [];
 }
 
@@ -106,7 +113,7 @@ function canManageTarget(actorRole, targetRole) {
     return !["platform_admin", "global_admin"].includes(target);
   }
   // brand_admin: only the roles it may create (plus legacy agents in its store).
-  return ["brand_user", "brand_viewer", "refund_agent"].includes(target);
+  return ["brand_user", "brand_viewer", "refund_agent", ...SUPPORT_ROLES].includes(target);
 }
 
 module.exports = {

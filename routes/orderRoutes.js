@@ -25,8 +25,10 @@ router.get('/orders/:orderId/support', secure, support.getSupport);
 router.get('/orders/:orderId/history', secure, support.getHistory);
 router.get('/orders/:orderId/cashback', secure, support.getLedger);
 router.get('/orders/:orderId/duplicate', secure, authController.requireCapability('draftOrders'), support.duplicate);
-router.patch('/orders/:orderId', secure, canRefund, support.edit);
-router.post('/orders/:orderId/cancel', secure, canRefund, support.prepareCancellation,
+// Note edits are open to the support role; support.edit requires `refund` for shipping details.
+router.patch('/orders/:orderId', secure, authController.requireCapability('editOrderNote'), support.edit);
+// Cancelling without a refund is open to `cancelOrder`; support.prepareCancellation requires `refund` for cancel + refund.
+router.post('/orders/:orderId/cancel', secure, authController.requireAnyCapability('refund', 'cancelOrder'), support.prepareCancellation,
   buildRefundContext, applyRefundRules, refundOrderByPhone);
 router.post('/orders/:orderId/cancel/retry', secure, canRefund, support.retryCancellation);
 

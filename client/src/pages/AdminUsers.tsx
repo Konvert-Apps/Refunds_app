@@ -253,6 +253,7 @@ export default function AdminUsers() {
       : []),
     { label: 'Brand User', value: 'brand_user' },
     { label: 'Brand Viewer', value: 'brand_viewer' },
+    { label: 'Customer Support Agent', value: 'customer_support_agent' },
   ];
 
   const tenantOptions = tenants.map((t) => ({ label: t.name, value: t._id }));
@@ -269,6 +270,7 @@ export default function AdminUsers() {
     { label: 'Brand Admin', value: 'brand_admin' },
     { label: 'Brand User', value: 'brand_user' },
     { label: 'Brand Viewer', value: 'brand_viewer' },
+    { label: 'Customer Support Agent', value: 'customer_support_agent' },
     { label: 'Platform Admin (legacy)', value: 'platform_admin' },
     { label: 'Super Admin (legacy)', value: 'super_admin' },
     { label: 'User Admin (legacy)', value: 'user_admin' },
